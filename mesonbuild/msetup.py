@@ -190,9 +190,6 @@ class MesonApp:
     # See class Backend's 'generate' for comments on capture args and returned dictionary.
     def generate(self, capture: bool = False, vslite_ctx: T.Optional[dict] = None) -> T.Optional[dict]:
         env = environment.Environment(self.source_dir, self.build_dir, self.options)
-        if not env.first_invocation:
-            assert self.options.reconfigure
-            env.coredata.set_from_configure_command(self.options)
         mlog.initialize(env.get_log_dir(), self.options.fatal_warnings)
         if self.options.profile:
             mlog.set_timestamp_start(time.monotonic())
@@ -201,7 +198,42 @@ class MesonApp:
         with mesonlib.DirectoryLock(self.build_dir, 'meson-private/meson.lock',
                                     mesonlib.DirectoryLockAction.FAIL,
                                     'Some other Meson process is already using this build directory. Exiting.'):
+            if not env.first_invocation:
+                assert self.options.reconfigure
+                self._register_new_root_options(env)
+                env.coredata.set_from_configure_command(self.options)
             return self._generate(env, capture, vslite_ctx)
+
+    def _register_new_root_options(self, env: environment.Environment) -> None:
+        # On reconfigure, the cached option store predates newly declared
+        # project options. Register requested additions before applying -D.
+        # The interpreter still performs the normal complete option reload.
+        store = env.coredata.optstore
+        missing = {key.as_root()
+                   for key, value in self.options.cmd_line_options.items()
+                   if value is not None and key.subproject in (None, '')
+                   and key not in store and key.as_root() not in store
+                   and not store.accept_as_pending_option(key)}
+        if not missing:
+            return
+
+        option_file = Path(self.source_dir, 'meson.options')
+        legacy_file = Path(self.source_dir, 'meson_options.txt')
+        if option_file.exists() and legacy_file.exists():
+            if not option_file.samefile(legacy_file):
+                raise MesonException('meson.options and meson_options.txt both exist, but are not the same file.')
+        if not option_file.exists():
+            option_file = legacy_file
+        if not option_file.is_file():
+            return
+
+        from .optinterpreter import OptionInterpreter
+        from .mesonlib import SubProject
+        oi = OptionInterpreter(store, SubProject(''))
+        oi.process(str(option_file))
+        for key in missing:
+            if key in oi.options:
+                store.add_project_option(key, oi.options[key])
 
     def check_unused_options(self, coredata: 'coredata.CoreData', cmd_line_options: T.Dict[OptionKey, str],
                              all_subprojects: PerMachine[T.Dict[str, SubprojectHolder]]) -> None:

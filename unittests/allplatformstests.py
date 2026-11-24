@@ -2465,6 +2465,26 @@ class AllPlatformTests(BasePlatformTests):
             import time
             time.sleep(1)
 
+    def test_reconfigure_new_root_option(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            testdir = Path(tmp)
+            (testdir / 'meson.build').write_text(
+                "project('new-option')\n", encoding='utf-8')
+            self.init(str(testdir))
+            marker = Path(self.builddir, 'keep-existing-build')
+            marker.touch()
+            (testdir / 'meson_options.txt').write_text(
+                "option('qom_shared', type: 'boolean', value: false)\n",
+                encoding='utf-8')
+            (testdir / 'meson.build').write_text(
+                "project('new-option')\n"
+                "assert(get_option('qom_shared'))\n", encoding='utf-8')
+            self.init(str(testdir), extra_args=['--reconfigure', '-Dqom_shared=true'])
+            opts = {item['name']: item['value']
+                    for item in self.introspect('--buildoptions')}
+            self.assertTrue(opts['qom_shared'])
+            self.assertTrue(marker.exists())
+
     def test_options_with_choices_changing(self) -> None:
         """Detect when options like arrays or combos have their choices change."""
         testdir = Path(os.path.join(self.unit_test_dir, '83 change option choices'))
