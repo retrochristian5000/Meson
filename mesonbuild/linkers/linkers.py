@@ -973,6 +973,10 @@ class LLVMLD64DynamicLinker(AppleDynamicLinker):
 
     id = 'ld64.lld'
 
+    def get_pie_args(self) -> T.List[str]:
+        # Request PIE explicitly rather than relying on the Mach-O default.
+        return self._apply_prefix('-pie')
+
     def no_warn_duplicate_libraries(self) -> T.List[str]:
         # The flag currently has no effect on ld64.lld, but it is accepted
         # since LLVM 19 and may do something in the future.
