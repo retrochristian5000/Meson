@@ -1128,6 +1128,10 @@ class Compiler(HoldableObject, metaclass=SimpleABC):
         raise EnvironmentException(
             '%s does not support get_profile_use_args ' % self.get_id())
 
+    def get_profile_use_dependencies(self, args: T.Iterable[str], build_dir: str) -> T.List[str]:
+        """Return explicit profile inputs consumed by this compiler command."""
+        return []
+
     def remove_linkerlike_args(self, args: T.List[str]) -> T.List[str]:
         rm_exact = ('-headerpad_max_install_names',)
         rm_prefixes = ('-Wl,', '-L',)

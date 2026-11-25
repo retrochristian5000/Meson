@@ -1516,6 +1516,54 @@ class AllPlatformTests(BasePlatformTests):
 
             self.wipe()
 
+    @skip_if_not_base_option('b_pgo')
+    def test_clang_pgo_rebuild(self):
+        if self.backend is not Backend.ninja or is_windows():
+            raise SkipTest('Test requires the Ninja backend and GNU-style Clang')
+        with tempfile.TemporaryDirectory() as srcdir:
+            src = Path(srcdir)
+            (src / 'meson.build').write_text(
+                "project('pgo', 'c')\n"
+                "exe = executable('pgo', 'main.c')\n"
+                "test('train', exe)\n", encoding='utf-8')
+            (src / 'main.c').write_text(
+                'int main(void) { return 0; }\n', encoding='utf-8')
+            env = get_fake_env(srcdir, self.builddir, self.prefix)
+            cc = detect_c_compiler(env, MachineChoice.HOST)
+            if cc.get_id() != 'clang':
+                raise SkipTest('Test requires Clang indexed profiles')
+            profdata = shutil.which('llvm-profdata', path=os.path.dirname(shutil.which(cc.get_exelist()[-1]) or '') + os.pathsep + os.environ.get('PATH', ''))
+            if profdata is None:
+                raise SkipTest('llvm-profdata not found')
+            self.init(srcdir, extra_args=['-Db_pgo=generate'])
+            self.build()
+            builddir = Path(self.builddir)
+            first = builddir / 'first.profraw'
+            second = builddir / 'second.profraw'
+            for raw in (first, second):
+                self.run_tests(override_envvars={'LLVM_PROFILE_FILE': str(raw)})
+                self.assertTrue(raw.is_file())
+            profile = builddir / 'default.profdata'
+            subprocess.run([profdata, 'merge', str(first), '-o', str(profile)], check=True)
+            self.setconf('-Db_pgo=use', will_build=False)
+            output = self.build()
+            self.assertIn('Compiling C object', output)
+            self.assertIn('Linking target pgo', output)
+            self.assertBuildIsNoop()
+            self.run_tests()
+
+            # Replace the indexed profile without changing compiler flags.
+            candidate = builddir / 'updated.profdata'
+            subprocess.run([profdata, 'merge', str(first), str(second),
+                            '-o', str(candidate)], check=True)
+            os.replace(candidate, profile)
+            output = self.build()
+            self.assertIn('Compiling C object', output)
+            self.assertIn('Linking target pgo', output)
+            self.assertBuildIsNoop()
+            self.setconf('-Db_pgo=off')
+            self.assertBuildIsNoop()
+
     def test_static_library_lto(self):
         '''
         Test that static libraries can be built with LTO and linked to

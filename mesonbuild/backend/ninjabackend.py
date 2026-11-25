@@ -3102,6 +3102,7 @@ https://gcc.gnu.org/bugzilla/show_bug.cgi?id=47485'''))
         # Write the Ninja build command
         compiler_name = self.get_compiler_rule_name('llvm_ir', compiler.for_machine)
         element = NinjaBuildElement(self.all_outputs, rel_obj, compiler_name, rel_src)
+        element.add_dep(compiler.get_profile_use_dependencies(commands, self.environment.get_build_dir()))
         element.add_item('ARGS', commands)
         self.add_build(element)
         return (rel_obj, rel_src)
@@ -3359,6 +3360,7 @@ https://gcc.gnu.org/bugzilla/show_bug.cgi?id=47485'''))
 
         element = NinjaBuildElement(self.all_outputs, rel_obj, compiler_name, rel_src)
         self.add_header_deps(target, element, header_deps)
+        element.add_dep(compiler.get_profile_use_dependencies(commands, build_dir))
         for d in extra_deps:
             element.add_dep(d)
         element.add_orderdep(self.order_deps_to_strings(target, order_deps))
@@ -3598,6 +3600,7 @@ https://gcc.gnu.org/bugzilla/show_bug.cgi?id=47485'''))
             if extradep is not None:
                 elem.add_dep(extradep)
             self.add_header_deps(target, elem, header_deps)
+            elem.add_dep(compiler.get_profile_use_dependencies(commands, self.environment.get_build_dir()))
             elem.add_item('ARGS', commands)
             elem.add_item('DEPFILE', dep)
             self.add_build(elem)
@@ -3967,6 +3970,8 @@ https://gcc.gnu.org/bugzilla/show_bug.cgi?id=47485'''))
         elem = NinjaBuildElement(self.all_outputs, outname, linker_rule, obj_list, implicit_outs=implicit_outs)
         all_deps = [*dep_targets, *extra_objs, *custom_target_libraries]
         elem.add_dep(all_deps)
+        if isinstance(linker, Compiler):
+            elem.add_dep(linker.get_profile_use_dependencies(commands, self.environment.get_build_dir()))
         if linker.get_id() == 'tasking':
             if any(x.endswith('.ma') for x in all_deps) and not self.get_target_option(target, OptionKey('b_lto', target.subproject, target.for_machine)):
                 raise MesonException(f'Tried to link the target named \'{target.name}\' with a MIL archive without LTO enabled! This causes the compiler to ignore the archive.')

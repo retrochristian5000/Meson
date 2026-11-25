@@ -114,6 +114,30 @@ class ClangCompiler(GnuLikeCompiler):
     def get_optimization_args(self, optimization_level: str) -> T.List[str]:
         return clang_optimization_args[optimization_level]
 
+    def get_profile_use_dependencies(self, args: T.Iterable[str], build_dir: str) -> T.List[str]:
+        # Clang consumes a single indexed instrumentation profile. Respect
+        # later overrides and distinguish -fprofile-use (which accepts a
+        # directory) from -fprofile-instr-use= (which names a file).
+        profile = None
+        allow_directory = False
+        for arg in args:
+            if arg in {'-fno-profile-use', '-fno-profile-instr-use'}:
+                profile = None
+            elif arg in {'-fprofile-use', '-fprofile-instr-use'}:
+                profile = 'default.profdata'
+                allow_directory = False
+            elif arg.startswith('-fprofile-use='):
+                profile = arg.partition('=')[2] or 'default.profdata'
+                allow_directory = True
+            elif arg.startswith('-fprofile-instr-use='):
+                profile = arg.partition('=')[2]
+                allow_directory = False
+        if not profile:
+            return []
+        if allow_directory and os.path.isdir(os.path.join(build_dir, profile)):
+            profile = os.path.join(profile, 'default.profdata')
+        return [os.path.normpath(profile)]
+
     def get_pch_suffix(self) -> str:
         return 'pch'
 
