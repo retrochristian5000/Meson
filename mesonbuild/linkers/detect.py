@@ -126,22 +126,24 @@ def guess_nix_linker(env: 'Environment', compiler: T.List[str], comp_class: T.Ty
     """
     from . import linkers
     env.add_lang_args(comp_class.language, comp_class, for_machine)
-    extra_args = extra_args or []
-
     system = env.machines[for_machine].system
     ldflags = T.cast('T.List[str]', env.coredata.optstore.get_value_for(
         OptionKey(f'{comp_class.language}_link_args', machine=for_machine)))
-    extra_args += comp_class._unix_args_to_native(ldflags, env.machines[for_machine])
-    check_args = comp_class.LINKER_OPTION_STYLE.wrap(['--version']) + extra_args
+    # Keep the same linker selection and argument order in every probe.
+    # Never append to the caller's extra_args list.
+    probe_args = (extra_args or []) + comp_class._unix_args_to_native(
+        ldflags, env.machines[for_machine])
 
     override: T.List[str] = []
     value = env.lookup_binary_entry(for_machine, comp_class.language + '_ld')
     if value is not None:
         override = comp_class.use_linker_args(value[0], comp_version)
-        check_args += override
+        probe_args += override
 
     if env.machines[for_machine].is_os2() and env.coredata.optstore.get_value_for(OptionKey('os2_emxomf')):
-        check_args += ['-Zomf']
+        probe_args += ['-Zomf']
+
+    check_args = comp_class.LINKER_OPTION_STYLE.wrap(['--version']) + probe_args
 
     mlog.debug('-----')
     p, o, e = Popen_safe_logged(compiler + check_args, msg='Detecting linker via')
@@ -149,7 +151,7 @@ def guess_nix_linker(env: 'Environment', compiler: T.List[str], comp_class: T.Ty
     v = search_version(o + e)
     linker: DynamicLinker
     if 'LLD' in o.split('\n', maxsplit=1)[0] or 'tiarmlnk' in e:
-        cmd = compiler + override + comp_class.LINKER_OPTION_STYLE.wrap(['-v']) + extra_args
+        cmd = compiler + comp_class.LINKER_OPTION_STYLE.wrap(['-v']) + probe_args
         _, newo, newerr = Popen_safe_logged(cmd, msg='Detecting LLD linker via')
 
         lld_cls: T.Type[DynamicLinker]
@@ -208,7 +210,7 @@ def guess_nix_linker(env: 'Environment', compiler: T.List[str], comp_class: T.Ty
             compiler, env, for_machine, comp_class.LINKER_OPTION_STYLE, override,
             version=v)
     elif 'ld: 0706-012 The -- flag is not recognized' in e:
-        _, _, e = Popen_safe(compiler + comp_class.LINKER_OPTION_STYLE.wrap(['-V']) + extra_args)
+        _, _, e = Popen_safe(compiler + comp_class.LINKER_OPTION_STYLE.wrap(['-V']) + probe_args)
         linker = linkers.AIXDynamicLinker(
             compiler, env, for_machine, comp_class.LINKER_OPTION_STYLE, override,
             version=search_version(e))
@@ -235,7 +237,7 @@ def guess_nix_linker(env: 'Environment', compiler: T.List[str], comp_class: T.Ty
     # First might be apple clang, second is for real gcc, the third is icc.
     # Note that "ld: unknown option: " sometimes instead is "ld: unknown options:".
     elif e.endswith('(use -v to see invocation)\n') or 'macosx_version' in e or 'ld: unknown option' in e:
-        cmd = compiler + comp_class.LINKER_OPTION_STYLE.wrap(['-v']) + extra_args
+        cmd = compiler + comp_class.LINKER_OPTION_STYLE.wrap(['-v']) + probe_args
         _, newo, newerr = Popen_safe_logged(cmd, msg='Detecting Apple linker via')
 
         for line in newerr.split('\n'):

@@ -37,6 +37,7 @@ from mesonbuild.compilers.d import DmdDCompiler
 from mesonbuild.compilers.detect import detect_c_compiler
 from mesonbuild.compilers.mixins.visualstudio import MSVCCompiler, ClangClCompiler
 from mesonbuild.linkers import linkers
+from mesonbuild.linkers.detect import guess_nix_linker
 from mesonbuild.interpreterbase import typed_pos_args, InvalidArguments, ObjectHolder
 from mesonbuild.interpreterbase import typed_pos_args, InvalidArguments, typed_kwargs, ContainerTypeInfo, KwargInfo
 from mesonbuild.mesonlib import (
@@ -435,6 +436,48 @@ Thread model: posix'''), '21.9.0')
 
         self.assertEqual(largs, [])
 
+
+    def test_nix_linker_detection_preserves_selection(self):
+        # An explicit linker from a machine file must win consistently over
+        # an earlier -fuse-ld flag, including in secondary version probes.
+        for stdout, stderr, verbose, expected in (
+                ('LLD 21.1.0\\n', '', 'ld64.lld: error: no input files\\n',
+                 linkers.LLVMLD64DynamicLinker),
+                ('LLD 21.1.0\\n', '', 'ld.lld: error: no input files\\n',
+                 linkers.LLVMDynamicLinker),
+                ('', 'ld: unknown option: --version\\n',
+                 '@(#)PROGRAM:ld  PROJECT:ld64-1100.0\\n',
+                 linkers.AppleDynamicLinker)):
+            with self.subTest(linker=expected.id):
+                env = get_fake_env()
+                compiler = ['clang']
+                extra = ['-target', 'arm64-apple-macosx14.0']
+                ldflags = ['-fuse-ld=other', '-L/example/lib']
+                override = ['-fuse-ld=/example/selected-ld']
+                with mock.patch.object(env, 'add_lang_args'), \\
+                     mock.patch.object(env.coredata.optstore, 'get_value_for',
+                                       return_value=ldflags), \\
+                     mock.patch.object(env, 'lookup_binary_entry',
+                                       return_value=['/example/selected-ld']), \\
+                     mock.patch.object(ClangCCompiler, 'use_linker_args',
+                                       return_value=override), \\
+                     mock.patch('mesonbuild.linkers.detect.Popen_safe_logged',
+                                side_effect=[(None, stdout, stderr),
+                                             (None, '', verbose)]) as probe:
+                    linker = guess_nix_linker(
+                        env, compiler, ClangCCompiler, '21.1.0',
+                        MachineChoice.HOST, extra_args=extra)
+
+                self.assertIs(type(linker), expected)
+                self.assertEqual(probe.call_count, 2)
+                common = extra + ldflags + override
+                self.assertEqual(probe.call_args_list[0].args[0],
+                                 compiler + ['-Wl,--version'] + common)
+                self.assertEqual(probe.call_args_list[1].args[0],
+                                 compiler + ['-Wl,-v'] + common)
+                self.assertEqual(extra, ['-target', 'arm64-apple-macosx14.0'])
+                self.assertEqual(ldflags, ['-fuse-ld=other', '-L/example/lib'])
+                self.assertEqual(override, ['-fuse-ld=/example/selected-ld'])
 
     def test_clang_family_compiler_check_args_contain_werror_unknown_warning(self):
         env = get_fake_env()
