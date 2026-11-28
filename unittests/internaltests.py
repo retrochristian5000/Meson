@@ -449,6 +449,25 @@ Thread model: posix'''), '21.9.0')
         self.assertEqual(largs, [])
 
 
+    def test_compiler_run_distinguishes_compile_and_runtime_status(self):
+        env = get_fake_env()
+        cc = ClangCCompiler([], ['clang'], '21.1.0', MachineChoice.HOST, env)
+        for compile_status, run_status in ((0, 0), (0, 1), (0, 42), (1, None)):
+            with self.subTest(compile_status=compile_status, run_status=run_status):
+                compiled = CompileResult('', '', ['clang'], compile_status, 'test.c')
+                compiled.output_name = 'output.exe'
+                process = mock.Mock(returncode=run_status)
+                with mock.patch.object(env, 'need_exe_wrapper', return_value=False), \
+                     mock.patch.object(cc, '_build_wrapper', return_value=contextlib.nullcontext(compiled)), \
+                     mock.patch('mesonbuild.mesonlib.Popen_safe', return_value=(process, '', '')) as run:
+                    result = cc.run('int main(void) { return 1; }')
+                self.assertEqual(result.compiled, compile_status == 0)
+                if compile_status == 0:
+                    self.assertEqual(result.returncode, run_status)
+                    run.assert_called_once()
+                else:
+                    run.assert_not_called()
+
     def test_compiler_check_cache_retains_only_small_completed_results(self):
         env = get_fake_env()
         cc = ClangCCompiler([], ['clang'], '21.1.0', MachineChoice.HOST, env)
