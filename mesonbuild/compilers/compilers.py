@@ -8,6 +8,8 @@ import abc
 import contextlib, os.path, re
 import enum
 import itertools
+import signal
+import sys
 import typing as T
 from dataclasses import dataclass, field
 from functools import lru_cache
@@ -538,6 +540,28 @@ class CompileResult(HoldableObject):
     output_name: T.Optional[str] = field(default=None, init=False)
     cached: bool = field(default=False, init=False)
 
+# Limit retained output per check, not the output returned to its caller.
+# Preprocessor checks can produce large expansions of system headers.
+_MAX_CACHED_CHECK_OUTPUT = 1024 * 1024
+
+
+def _cacheable_check_output(stdout: str, stderr: str) -> bool:
+    return sys.getsizeof(stdout) + sys.getsizeof(stderr) <= _MAX_CACHED_CHECK_OUTPUT
+
+
+def _check_compiler_signal(command: T.List[str], returncode: int) -> None:
+    if os.name != 'posix' or returncode >= 0:
+        return
+    signum = -returncode
+    try:
+        name = signal.Signals(signum).name
+    except ValueError:
+        name = 'unknown signal'
+    raise EnvironmentException(
+        f'Compiler check terminated by signal {signum} ({name}): '
+        f'{mesonlib.join_args(command)}. See meson-log.txt for compiler output.')
+
+
 class Compiler(HoldableObject, metaclass=SimpleABC):
 
     # Libraries to ignore in find_library() since they are provided by the
@@ -808,6 +832,12 @@ class Compiler(HoldableObject, metaclass=SimpleABC):
         args = self.build_wrapper_args(extra_args, dependencies, CompileCheckMode('link'))
         key = (code, tuple(args))
         if key in run_check_cache:
+            old = run_check_cache[key]
+            if ((os.name == 'posix' and old.returncode < 0) or
+                    not old.compiled or
+                    not _cacheable_check_output(old.stdout, old.stderr)):
+                del run_check_cache[key]
+        if key in run_check_cache:
             p = run_check_cache[key]
             p.cached = True
             mlog.debug('Using cached run result:')
@@ -818,7 +848,9 @@ class Compiler(HoldableObject, metaclass=SimpleABC):
             mlog.debug('Cached run stderr:\n', p.stderr)
         else:
             p = self.run(code, extra_args=extra_args, dependencies=dependencies)
-            run_check_cache[key] = p
+            if (p.compiled and not (os.name == 'posix' and p.returncode < 0)
+                    and _cacheable_check_output(p.stdout, p.stderr)):
+                run_check_cache[key] = p
         return p
 
     def sizeof(self, typename: str, prefix: str, *,
@@ -980,6 +1012,7 @@ class Compiler(HoldableObject, metaclass=SimpleABC):
                 os_env['CCACHE_DISABLE'] = '1'
             p, stdo, stde = Popen_safe_logged(command_list, msg='Command line', cwd=tmpdirname, env=os_env)
 
+            _check_compiler_signal(command_list, p.returncode)
             result = CompileResult(stdo, stde, command_list, p.returncode, input_name=srcname)
             if want_output:
                 result.output_name = output
@@ -998,6 +1031,12 @@ class Compiler(HoldableObject, metaclass=SimpleABC):
 
         # Check if not cached, and generate, otherwise get from the cache
         cache = self.environment.coredata.compiler_check_cache
+        # Discard interrupted or oversized entries saved by older Meson.
+        if key in cache:
+            old = cache[key]
+            if ((os.name == 'posix' and old.returncode < 0) or
+                    not _cacheable_check_output(old.stdout, old.stderr)):
+                del cache[key]
         if key in cache:
             p = cache[key]
             p.cached = True
@@ -1009,7 +1048,9 @@ class Compiler(HoldableObject, metaclass=SimpleABC):
             yield p
         else:
             with self.compile(code, extra_args=extra_args, mode=mode, want_output=False, temp_dir=temp_dir) as p:
-                cache[key] = p
+                _check_compiler_signal(p.command, p.returncode)
+                if _cacheable_check_output(p.stdout, p.stderr):
+                    cache[key] = p
                 yield p
 
     def get_colorout_args(self, colortype: str) -> T.List[str]:

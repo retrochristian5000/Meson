@@ -31,7 +31,7 @@ import mesonbuild.scripts.env2mfile
 from mesonbuild import coredata
 from mesonbuild.compilers import Compiler
 from mesonbuild.compilers.c import ClangCCompiler, ClangClCCompiler, GnuCCompiler, VisualStudioCCompiler
-from mesonbuild.compilers.compilers import CompileCheckMode, ManyInOneLinkerOptionStyle
+from mesonbuild.compilers.compilers import CompileCheckMode, CompileResult, ManyInOneLinkerOptionStyle
 from mesonbuild.compilers.cpp import VisualStudioCPPCompiler
 from mesonbuild.compilers.d import DmdDCompiler
 from mesonbuild.compilers.detect import detect_c_compiler
@@ -436,6 +436,39 @@ Thread model: posix'''), '21.9.0')
 
         self.assertEqual(largs, [])
 
+
+    def test_compiler_check_cache_retains_only_small_completed_results(self):
+        env = get_fake_env()
+        cc = ClangCCompiler([], ['clang'], '21.1.0', MachineChoice.HOST, env)
+        cache = env.coredata.compiler_check_cache
+        for size, status, retained in ((16, 0, True),
+                                       (16, 1, True),
+                                       (2 * 1024 * 1024, 0, False)):
+            with self.subTest(size=size, status=status):
+                cache.clear()
+                result = CompileResult('x' * size, '', ['clang'], status, 'test.c')
+                with mock.patch.object(cc, 'compile',
+                                       side_effect=lambda *a, **kw: contextlib.nullcontext(result)) as compile_probe:
+                    with cc.cached_compile('int x;') as actual:
+                        self.assertEqual(actual.stdout, result.stdout)
+                        self.assertEqual(actual.returncode, status)
+                    self.assertEqual(bool(cache), retained)
+                    with cc.cached_compile('int x;') as actual:
+                        self.assertEqual(actual.stdout, result.stdout)
+                    self.assertEqual(compile_probe.call_count, 1 if retained else 2)
+
+    @unittest.skipUnless(os.name == 'posix', 'POSIX signal return codes')
+    def test_compiler_check_signal_is_not_cached(self):
+        env = get_fake_env()
+        cc = ClangCCompiler([], ['clang'], '21.1.0', MachineChoice.HOST, env)
+        cache = env.coredata.compiler_check_cache
+        result = CompileResult('', 'interrupted', ['clang'], -9, 'test.c')
+        with mock.patch.object(cc, 'compile',
+                               side_effect=lambda *a, **kw: contextlib.nullcontext(result)):
+            with self.assertRaisesRegex(EnvironmentException, 'signal 9'):
+                with cc.cached_compile('int x;'):
+                    self.fail('Interrupted compilation must not produce a check result')
+        self.assertFalse(cache)
 
     def test_nix_linker_detection_preserves_selection(self):
         # An explicit linker from a machine file must win consistently over
