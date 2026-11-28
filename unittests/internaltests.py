@@ -441,12 +441,12 @@ Thread model: posix'''), '21.9.0')
         # An explicit linker from a machine file must win consistently over
         # an earlier -fuse-ld flag, including in secondary version probes.
         for stdout, stderr, verbose, expected in (
-                ('LLD 21.1.0\\n', '', 'ld64.lld: error: no input files\\n',
+                ('LLD 21.1.0\n', '', 'ld64.lld: error: no input files\n',
                  linkers.LLVMLD64DynamicLinker),
-                ('LLD 21.1.0\\n', '', 'ld.lld: error: no input files\\n',
+                ('LLD 21.1.0\n', '', 'ld.lld: error: no input files\n',
                  linkers.LLVMDynamicLinker),
-                ('', 'ld: unknown option: --version\\n',
-                 '@(#)PROGRAM:ld  PROJECT:ld64-1100.0\\n',
+                ('', 'ld: unknown option: --version\n',
+                 '@(#)PROGRAM:ld  PROJECT:ld64-1100.0\n',
                  linkers.AppleDynamicLinker)):
             with self.subTest(linker=expected.id):
                 env = get_fake_env()
@@ -454,13 +454,13 @@ Thread model: posix'''), '21.9.0')
                 extra = ['-target', 'arm64-apple-macosx14.0']
                 ldflags = ['-fuse-ld=other', '-L/example/lib']
                 override = ['-fuse-ld=/example/selected-ld']
-                with mock.patch.object(env, 'add_lang_args'), \\
+                with mock.patch.object(env, 'add_lang_args'), \
                      mock.patch.object(env.coredata.optstore, 'get_value_for',
-                                       return_value=ldflags), \\
+                                       return_value=ldflags), \
                      mock.patch.object(env, 'lookup_binary_entry',
-                                       return_value=['/example/selected-ld']), \\
+                                       return_value=['/example/selected-ld']), \
                      mock.patch.object(ClangCCompiler, 'use_linker_args',
-                                       return_value=override), \\
+                                       return_value=override), \
                      mock.patch('mesonbuild.linkers.detect.Popen_safe_logged',
                                 side_effect=[(None, stdout, stderr),
                                              (None, '', verbose)]) as probe:
