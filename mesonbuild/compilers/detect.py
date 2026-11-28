@@ -447,7 +447,7 @@ def _detect_c_or_cpp_compiler(env: 'Environment', lang: str, for_machine: Machin
                 p, out, err = Popen_safe(compiler + [arg])
             except OSError as e:
                 popen_exceptions[join_args(compiler + [arg])] = e
-            version = search_version(out)
+            version = _get_clang_version(out)
             match = re.search('^Target: (.*?)-', out, re.MULTILINE)
             if match:
                 target = match.group(1)
@@ -477,6 +477,7 @@ def _detect_c_or_cpp_compiler(env: 'Environment', lang: str, for_machine: Machin
                     full_version=full_version, linker=linker)
 
         if 'clang' in out or 'Clang' in out:
+            version = _get_clang_version(out)
             linker = None
 
             defines = _get_clang_compiler_defines(compiler, lang)
@@ -957,6 +958,7 @@ def _detect_objc_or_objcpp_compiler(env: 'Environment', lang: str, for_machine: 
                 continue
             return c
         if 'clang' in out:
+            version = _get_clang_version(out)
             linker = None
             defines = _get_clang_compiler_defines(compiler, lang)
             if not defines:
@@ -1506,6 +1508,13 @@ def _get_gnu_compiler_defines(compiler: T.List[str], lang: str) -> T.Dict[str, s
         if len(rest) == 2:
             defines[rest[0]] = rest[1]
     return defines
+
+def _get_clang_version(output: str) -> str:
+    # A development version such as 24.0.0git must not be confused with
+    # the version in a subsequent Darwin target triple.
+    match = re.search(r'\bclang version\s+(\d+(?:\.\d+)+(?:-[a-zA-Z0-9]+)?)', output, re.IGNORECASE)
+    return match.group(1) if match else search_version(output)
+
 
 def _get_clang_compiler_defines(compiler: T.List[str], lang: str) -> T.Dict[str, str]:
     """

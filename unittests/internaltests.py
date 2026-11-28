@@ -34,7 +34,7 @@ from mesonbuild.compilers.c import ClangCCompiler, ClangClCCompiler, GnuCCompile
 from mesonbuild.compilers.compilers import CompileCheckMode, CompileResult, ManyInOneLinkerOptionStyle
 from mesonbuild.compilers.cpp import VisualStudioCPPCompiler
 from mesonbuild.compilers.d import DmdDCompiler
-from mesonbuild.compilers.detect import detect_c_compiler
+from mesonbuild.compilers.detect import detect_c_compiler, _get_clang_version
 from mesonbuild.compilers.mixins.visualstudio import MSVCCompiler, ClangClCompiler
 from mesonbuild.linkers import linkers
 from mesonbuild.linkers.detect import guess_nix_linker
@@ -199,6 +199,18 @@ Thread model: posix'''), '21.9.0')
             Default locale: en_US, platform encoding: UTF-8
             OS name: "linux", version: "5.12.17", arch: "amd64", family: "unix"'''),
             '3.8.1')
+
+    def test_clang_version_banner(self):
+        cases = [
+            ('clang version 24.0.0git\nTarget: arm64-apple-macosx27.3.0', '24.0.0'),
+            ('Apple clang version 17.0.0 (clang-1700.0.13.5)', '17.0.0'),
+            ('(FooBar LLVM-Linux 5.0.0) clang version 21.9.0', '21.9.0'),
+            ('clang version 18.1.8', '18.1.8'),
+            ('clang version 24.0.0-rc1', '24.0.0-rc1'),
+        ]
+        for banner, version in cases:
+            with self.subTest(banner=banner):
+                self.assertEqual(_get_clang_version(banner), version)
 
     def test_simple_abc(self):
         from abc import abstractmethod
