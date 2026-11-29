@@ -72,11 +72,17 @@ class DepFile:
         if name in visited:
             return []
         visited.add(name)
+        pending = [name]
 
-        target = self.depfile.get(name)
-        if not target:
-            return []
-        deps.update(target.deps)
-        for dep in target.deps:
-            deps.update(self.get_all_dependencies(dep, visited))
+        # Mark nodes when queued, not when popped, so shared prerequisites
+        # and cycles cannot grow the worklist with duplicate entries.
+        while pending:
+            target = self.depfile.get(pending.pop())
+            if target is None:
+                continue
+            deps.update(target.deps)
+            for dep in target.deps:
+                if dep not in visited:
+                    visited.add(dep)
+                    pending.append(dep)
         return sorted(deps)

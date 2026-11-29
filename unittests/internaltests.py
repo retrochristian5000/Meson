@@ -11,6 +11,7 @@ import json
 import operator
 import os
 import pickle
+import shutil
 import stat
 import subprocess
 import tempfile
@@ -1481,6 +1482,27 @@ Thread model: posix'''), '21.9.0')
             d = mesonbuild.depfile.DepFile(f)
             deps = d.get_all_dependencies(target)
             self.assertEqual(sorted(deps), sorted(expdeps))
+
+    def test_depfile_deep_chain(self):
+        depth = 4096
+        lines = [f'node{i}: node{i + 1}' for i in range(depth)]
+        lines.append(f'node{depth}: node0')
+        d = mesonbuild.depfile.DepFile(lines)
+        self.assertEqual(d.get_all_dependencies('node0'),
+                         sorted(f'node{i}' for i in range(depth + 1)))
+
+    def test_depfile_perl_stress(self):
+        perl = shutil.which('perl')
+        if perl is None:
+            self.skipTest('Perl is unavailable; independent depfile fixture not run')
+        fixture = Path(__file__).with_name('fixtures') / 'depfile_stress.pl'
+        depth = 4096
+        output = subprocess.check_output([perl, str(fixture), str(depth)],
+                                         encoding='ascii', timeout=30)
+        d = mesonbuild.depfile.DepFile(output.splitlines())
+        expected = {f'node{i}' for i in range(depth + 1)}
+        expected.update({'common header.h', 'end$.h'})
+        self.assertEqual(d.get_all_dependencies('node0'), sorted(expected))
 
     def test_log_once(self):
         f = io.StringIO()
