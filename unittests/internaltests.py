@@ -1484,6 +1484,31 @@ Thread model: posix'''), '21.9.0')
             deps = d.get_all_dependencies(target)
             self.assertEqual(sorted(deps), sorted(expdeps))
 
+    def test_depfile_native_equivalence(self):
+        from mesonbuild import depfile
+        if depfile._parse_native is None:
+            self.skipTest('Native dependency parser not built')
+        import random
+        rng = random.Random(721)
+        cases = [[], [''], ['a: b'], ['a \\', 'b: c'],
+                 ['a: x\\ y $$ é 😀 \udcff'], ['a: x\x00y'],
+                 ['a: ' + 'x' * 200000], ['a: b\\\nc'], ['a: $\n']]
+        for _ in range(2000):
+            cases.append([''.join(rng.choices('abc :\\$\n\t\r\x00é😀\udcff',
+                                              k=rng.randrange(150)))
+                          for _ in range(rng.randrange(8))])
+        for lines in cases:
+            self.assertEqual(depfile._parse_native(iter(lines)),
+                             depfile._parse_python(iter(lines)))
+            self.assertEqual(depfile.parse(iter(lines)),
+                             depfile._parse_python(iter(lines)))
+
+        def broken():
+            yield 'a: b'
+            raise RuntimeError('iterator failed')
+        with self.assertRaisesRegex(RuntimeError, 'iterator failed'):
+            depfile._parse_native(broken())
+
     def test_depfile_deep_chain(self):
         depth = 4096
         lines = [f'node{i}: node{i + 1}' for i in range(depth)]

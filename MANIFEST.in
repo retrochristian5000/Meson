@@ -17,3 +17,5 @@ include run_unittests.py
 include run_meson_command_tests.py
 include run_project_tests.py
 include meson.py
+
+include mesonbuild/_native_depfile.c

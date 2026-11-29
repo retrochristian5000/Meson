@@ -105,3 +105,21 @@ More information about the Meson build system can be found at the
 [project's home page](https://mesonbuild.com).
 
 Meson is a registered trademark of ***Jussi Pakkanen***.
+
+### Optional compiled dependency parser (WHP fork)
+
+Meson normally runs directly from Python source and does not require a C
+compiler to install. CPython users with a working compiler and matching
+Python development headers can opt in to the compiled dependency-file parser:
+
+```sh
+MESON_BUILD_NATIVE=1 python3 setup.py build_ext --inplace
+python3 -m unittest unittests.internaltests.InternalTests.test_depfile_native_equivalence
+```
+
+The same environment setting enables the extension when building a wheel.
+The extension uses the CPython C API and must be built for the running Python
+version and platform. When it is absent or cannot be imported, Meson retains
+its Python parser. The build is explicit; Meson never compiles native code on
+import. The native parser preserves the existing dependency grammar and does
+not change the build-language interpreter.

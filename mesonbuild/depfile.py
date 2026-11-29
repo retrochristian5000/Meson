@@ -6,7 +6,7 @@ from __future__ import annotations
 import typing as T
 
 
-def parse(lines: T.Iterable[str]) -> T.List[T.Tuple[T.List[str], T.List[str]]]:
+def _parse_python(lines: T.Iterable[str]) -> T.List[T.Tuple[T.List[str], T.List[str]]]:
     rules: T.List[T.Tuple[T.List[str], T.List[str]]] = []
     targets: T.List[str] = []
     deps: T.List[str] = []
@@ -48,6 +48,21 @@ def parse(lines: T.Iterable[str]) -> T.List[T.Tuple[T.List[str], T.List[str]]]:
                 continue
             out += c
     return rules
+
+_parse_native: T.Optional[T.Callable[[T.Iterable[str]], T.List[T.Tuple[T.List[str], T.List[str]]]]]
+try:
+    from ._native_depfile import parse as _native_parse
+except ImportError:
+    _parse_native = None
+else:
+    _parse_native = _native_parse
+
+
+def parse(lines: T.Iterable[str]) -> T.List[T.Tuple[T.List[str], T.List[str]]]:
+    if _parse_native is not None:
+        return _parse_native(lines)
+    return _parse_python(lines)
+
 
 class Target(T.NamedTuple):
 

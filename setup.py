@@ -9,7 +9,7 @@ if sys.version_info < (3, 10):
     raise SystemExit('ERROR: Tried to install Meson with an unsupported Python version: \n{}'
                      '\nMeson requires Python 3.10.0 or greater'.format(sys.version))
 
-from setuptools import setup
+from setuptools import Extension, setup
 
 scm_args = {}
 HERE = os.path.dirname(__file__)
@@ -31,4 +31,12 @@ if sys.platform != 'win32':
     data_files = [('share/man/man1', ['man/meson.1']),
                   ('share/polkit-1/actions', ['data/com.mesonbuild.install.policy'])]
 
-setup(data_files=data_files,**scm_args)
+# Opt-in: do not require a working C toolchain to bootstrap Meson itself.
+ext_modules = []
+if os.environ.get('MESON_BUILD_NATIVE') == '1':
+    if sys.implementation.name != 'cpython':
+        raise SystemExit('MESON_BUILD_NATIVE requires CPython')
+    ext_modules.append(Extension('mesonbuild._native_depfile',
+                                 sources=['mesonbuild/_native_depfile.c']))
+
+setup(data_files=data_files, ext_modules=ext_modules, **scm_args)
