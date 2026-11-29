@@ -52,6 +52,7 @@ from mesonbuild.dependencies.pkgconfig import PkgConfigDependency, PkgConfigInte
 from mesonbuild.programs import ExternalProgram
 import mesonbuild.modules.pkgconfig
 from mesonbuild import utils
+from mesonbuild.utils.compdb import publish_compdb
 
 from run_tests import get_fake_env, get_fake_options
 
@@ -1573,6 +1574,46 @@ Thread model: posix'''), '21.9.0')
                 )
                 actual = [m() for m in f(env, {'required': False, 'native': MachineChoice.HOST})]
                 self.assertListEqual([m.type_name for m in actual], ['cmake', 'pkgconfig'])
+
+    def test_compdb_atomic_publication(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            destination = Path(tmpdir) / 'compile_commands.json'
+            valid = json.dumps([{'directory': '/path with spaces', 'file': 'café.c',
+                                 'command': 'cc -c "café.c"'}], ensure_ascii=False).encode('utf-8')
+            publish_compdb(destination, valid)
+            self.assertEqual(destination.read_bytes(), valid)
+            for invalid in (b'', b'[', b'{}', b'[null]', b'[{"command": 42}]'):
+                with self.subTest(invalid=invalid), self.assertRaises(ValueError):
+                    publish_compdb(destination, invalid)
+                self.assertEqual(destination.read_bytes(), valid)
+            with mock.patch('mesonbuild.utils.compdb.os.replace',
+                            side_effect=OSError('simulated replace failure')):
+                with self.assertRaises(OSError):
+                    publish_compdb(destination, b'[]')
+            self.assertEqual(destination.read_bytes(), valid)
+            self.assertEqual(list(destination.parent.glob('.compile_commands-*')), [])
+            publish_compdb(destination, b'[]')
+            self.assertEqual(destination.read_bytes(), b'[]')
+
+    def test_compdb_ruby_checker(self) -> None:
+        ruby = shutil.which('ruby')
+        if ruby is None:
+            self.skipTest('Ruby is unavailable; independent compilation database check not run')
+        script = Path(__file__).resolve().parents[1] / 'tools' / 'check-compdb.rb'
+        with tempfile.TemporaryDirectory() as tmpdir:
+            destination = Path(tmpdir) / 'compile_commands.json'
+            data = json.dumps([{'directory': tmpdir, 'file': 'café.c',
+                                'command': 'touch SHOULD_NOT_EXIST'}], ensure_ascii=False).encode('utf-8')
+            publish_compdb(destination, data)
+            result = subprocess.run([ruby, str(script), str(destination)], cwd=tmpdir,
+                                    capture_output=True, timeout=30)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertFalse((Path(tmpdir) / 'SHOULD_NOT_EXIST').exists())
+            for invalid in (b'[', b'{}', b'[null]', b'[{"command": 42}]'):
+                destination.write_bytes(invalid)
+                result = subprocess.run([ruby, str(script), str(destination)],
+                                        capture_output=True, timeout=30)
+                self.assertEqual(result.returncode, 1, result.stderr)
 
     def test_validate_json(self) -> None:
         """Validate the json schema for the test cases."""

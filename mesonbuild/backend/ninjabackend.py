@@ -35,6 +35,7 @@ from ..mesonlib import (
 )
 from ..mesonlib import get_compiler_for_source, has_path_sep, is_parent_path, lookbehind, path_has_root
 from ..options import OptionKey
+from ..utils.compdb import publish_compdb
 from .backends import CleanTrees
 from ..build import GeneratedList, InvalidArguments
 
@@ -824,10 +825,9 @@ class NinjaBackend(backends.Backend):
         builddir = self.environment.get_build_dir()
         try:
             jsondb = subprocess.check_output(ninja_compdb, cwd=builddir)
-            with open(os.path.join(builddir, 'compile_commands.json'), 'wb') as f:
-                f.write(jsondb)
-        except Exception:
-            mlog.warning('Could not create compilation database.', fatal=False)
+            publish_compdb(Path(builddir) / 'compile_commands.json', jsondb)
+        except (OSError, subprocess.SubprocessError, ValueError, RecursionError) as error:
+            mlog.warning(f'Could not create compilation database: {error}', fatal=False)
 
     # Get all generated headers. Any source file might need them so
     # we need to add an order dependency to them.
