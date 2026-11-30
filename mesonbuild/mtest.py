@@ -666,6 +666,9 @@ class ConsoleLogger(TestLogger):
             self.progress_task = asyncio.ensure_future(report_progress())
 
     def start_test(self, harness: 'TestHarness', test: 'TestRun') -> None:
+        if test.live_output and test.cmdline:
+            print(f'[START {test.name}] timeout={test.timeout}s' if test.timeout is not None
+                  else f'[START {test.name}] no timeout', flush=True)
         if test.verbose and test.cmdline:
             self.flush()
             print(harness.format(test, mlog.colorize_console(),
@@ -705,7 +708,10 @@ class ConsoleLogger(TestLogger):
                 return
             print(result.res.get_command_marker() + cmdline)
 
-        log = self.shorten_log(harness, result)
+        # Live output has already been printed; retain cleanup diagnostics
+        # and normal output for skipped tests that did not launch a child.
+        log = (result.additional_error if result.live_output and result.cmdline
+               else self.shorten_log(harness, result))
         if log:
             print(self.output_start)
             print_safe(log)
@@ -998,11 +1004,15 @@ class TestRun:
         self.is_parallel = is_parallel
         self.verbose = verbose
         self.interactive = interactive
+        self.live_output = False
+        self.live_start = 0.0
+        self.live_last_output = 0.0
         self.warnings: T.List[str] = []
 
     def start(self, cmd: T.List[str]) -> None:
         self.res = TestResult.RUNNING
         self.starttime = time.time()
+        self.live_start = self.live_last_output = time.monotonic()
         self.cmd = cmd
 
     @property
@@ -1023,7 +1033,7 @@ class TestRun:
 
     @property
     def direct_stdout(self) -> bool:
-        return self.verbose and not self.is_parallel and not self.needs_parsing
+        return self.verbose and not self.live_output and not self.is_parallel and not self.needs_parsing
 
     def get_results(self) -> str:
         if self.results:
@@ -1263,9 +1273,25 @@ def decode(stream: T.Union[None, bytes]) -> str:
     except UnicodeDecodeError:
         return stream.decode('iso-8859-1', errors='ignore')
 
+def live_test_output(test: 'TestRun', stream: str, line: str) -> None:
+    test.live_last_output = time.monotonic()
+    print_safe(f'[{test.name} {stream}] {line}')
+    sys.stdout.flush()
+
+
+async def report_live_progress(test: 'TestRun', interval: float = 15) -> None:
+    while True:
+        await asyncio.sleep(interval)
+        now = time.monotonic()
+        print_safe(f'[RUNNING {test.name}] elapsed={now - test.live_start:.0f}s '
+                   f'no output for {now - test.live_last_output:.0f}s')
+        sys.stdout.flush()
+
+
 async def read_decode(reader: asyncio.StreamReader,
                       queue: T.Optional['asyncio.Queue[T.Optional[str]]'],
-                      console_mode: ConsoleUser) -> str:
+                      console_mode: ConsoleUser,
+                      live: T.Optional[T.Callable[[str], None]] = None) -> str:
     stdo_lines = []
     try:
         while not reader.at_eof():
@@ -1279,7 +1305,9 @@ async def read_decode(reader: asyncio.StreamReader,
             if line_bytes:
                 line = decode(line_bytes).replace('\r\n', '\n')
                 stdo_lines.append(line)
-                if console_mode is ConsoleUser.STDOUT:
+                if live is not None:
+                    live(line)
+                elif console_mode is ConsoleUser.STDOUT:
                     print(line, end='', flush=True)
                 if queue:
                     await queue.put(line)
@@ -1376,12 +1404,14 @@ class TestSubprocess:
         async def collect_stdo(test: 'TestRun',
                                reader: asyncio.StreamReader,
                                console_mode: ConsoleUser) -> None:
-            test.stdo = await read_decode(reader, self.queue, console_mode)
+            live = (lambda line: live_test_output(test, 'stdout', line)) if test.live_output else None
+            test.stdo = await read_decode(reader, self.queue, console_mode, live)
 
         async def collect_stde(test: 'TestRun',
                                reader: asyncio.StreamReader,
                                console_mode: ConsoleUser) -> None:
-            test.stde = await read_decode(reader, None, console_mode)
+            live = (lambda line: live_test_output(test, 'stderr', line)) if test.live_output else None
+            test.stde = await read_decode(reader, None, console_mode, live)
 
         # asyncio.ensure_future ensures that printing can
         # run in the background, even before it is awaited
@@ -1526,6 +1556,10 @@ class SingleTestRunner:
         is_parallel = test.is_parallel and self.options.num_processes > 1 and not self.options.interactive
         verbose = (test.verbose or self.options.verbose) and not self.options.quiet
         self.runobj = TestRun(test, env, name, timeout, is_parallel, verbose, self.options.interactive)
+        self.runobj.live_output = (os.environ.get('MESON_TEST_LIVE_OUTPUT') == '1'
+                                   and not self.options.quiet
+                                   and not self.options.interactive
+                                   and not self.options.benchmark)
 
     @property
     def console_mode(self) -> ConsoleUser:
@@ -1651,16 +1685,23 @@ class SingleTestRunner:
             parse_task = None
 
         stdo_task, stde_task = p.communicate(self.runobj, self.console_mode)
-        await p.wait(self.runobj)
+        heartbeat = (asyncio.ensure_future(report_live_progress(self.runobj))
+                     if self.runobj.live_output else None)
+        try:
+            await p.wait(self.runobj)
 
-        if parse_task:
-            await parse_task
-        if stdo_task:
-            await stdo_task
-        if stde_task:
-            await stde_task
+            if parse_task:
+                await parse_task
+            if stdo_task:
+                await stdo_task
+            if stde_task:
+                await stde_task
 
-        self.runobj.complete()
+            self.runobj.complete()
+        finally:
+            if heartbeat is not None:
+                heartbeat.cancel()
+                await complete(heartbeat)
 
 
 class TestHarness:
@@ -1940,7 +1981,7 @@ class TestHarness:
                                                 for runner in runners)
                     # Disable the progress report if it gets in the way
                     self.need_console = any(runner.console_mode is not ConsoleUser.LOGGER
-                                            for runner in runners)
+                                            or runner.runobj.live_output for runner in runners)
 
             self.test_count = len(runners)
             self.run_tests(runners)
