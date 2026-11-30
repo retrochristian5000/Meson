@@ -1600,6 +1600,70 @@ Thread model: posix'''), '21.9.0')
                 actual = [m() for m in f(env, {'required': False, 'native': MachineChoice.HOST})]
                 self.assertListEqual([m.type_name for m in actual], ['cmake', 'pkgconfig'])
 
+    def test_mtest_live_output_before_eof(self) -> None:
+        import asyncio
+        from mesonbuild import mtest
+
+        async def check() -> None:
+            reader = asyncio.StreamReader()
+            queue = asyncio.Queue()
+            delivered = asyncio.Event()
+            test = mock.Mock(name='test')
+            test.name = 'qom-test'
+            output = io.StringIO()
+
+            def live(line: str) -> None:
+                mtest.live_test_output(test, 'stdout', line)
+                delivered.set()
+
+            with contextlib.redirect_stdout(output):
+                task = asyncio.ensure_future(mtest.read_decode(
+                    reader, queue, mtest.ConsoleUser.LOGGER, live))
+                try:
+                    reader.feed_data(b'machine started\n')
+                    await asyncio.wait_for(delivered.wait(), timeout=2)
+                    self.assertFalse(task.done())
+                    self.assertEqual(output.getvalue(),
+                                     '[qom-test stdout] machine started\n')
+                    self.assertEqual(await queue.get(), 'machine started\n')
+                    reader.feed_data(b'last partial line')
+                    reader.feed_eof()
+                    self.assertEqual(await task, 'machine started\nlast partial line')
+                    self.assertEqual(await queue.get(), 'last partial line')
+                    self.assertIsNone(await queue.get())
+                finally:
+                    task.cancel()
+                    await mtest.complete(task)
+
+        asyncio.run(check())
+
+    def test_mtest_live_heartbeat_cancels_cleanly(self) -> None:
+        import asyncio
+        import time
+        from mesonbuild import mtest
+
+        async def check() -> None:
+            test = mock.Mock()
+            test.name = 'bios-tables-test'
+            test.live_start = test.live_last_output = time.monotonic()
+            delivered = asyncio.Event()
+
+            def report(line: str) -> None:
+                self.assertIn('[RUNNING bios-tables-test]', line)
+                self.assertIn('no output for', line)
+                delivered.set()
+
+            with mock.patch.object(mtest, 'print_safe', side_effect=report):
+                task = asyncio.ensure_future(mtest.report_live_progress(test, 0.01))
+                try:
+                    await asyncio.wait_for(delivered.wait(), timeout=2)
+                finally:
+                    task.cancel()
+                    await mtest.complete(task)
+                self.assertTrue(task.cancelled())
+
+        asyncio.run(check())
+
     def test_mtest_noninteractive_spawn(self) -> None:
         import asyncio
         from mesonbuild import mtest
