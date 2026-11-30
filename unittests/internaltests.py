@@ -52,7 +52,7 @@ from mesonbuild.dependencies.pkgconfig import PkgConfigDependency, PkgConfigInte
 from mesonbuild.programs import ExternalProgram
 import mesonbuild.modules.pkgconfig
 from mesonbuild import utils
-from mesonbuild.utils.compdb import publish_compdb
+from mesonbuild.utils.compdb import generate_compdb, publish_compdb
 
 from run_tests import get_fake_env, get_fake_options
 
@@ -1619,6 +1619,25 @@ Thread model: posix'''), '21.9.0')
             self.assertEqual(list(destination.parent.glob('.compile_commands-*')), [])
             publish_compdb(destination, b'[]')
             self.assertEqual(destination.read_bytes(), b'[]')
+
+    def test_compdb_subprocess_publication(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            destination = Path(tmpdir) / 'compile_commands.json'
+            valid = json.dumps([{'directory': tmpdir, 'file': 'a.c',
+                                 'command': 'cc -c a.c'}]).encode()
+            def command(data: bytes, status: int = 0) -> list[str]:
+                return python_command + ['-c',
+                    f'import sys; sys.stdout.buffer.write({data!r}); sys.exit({status})']
+
+            generate_compdb(destination, command(valid), tmpdir)
+            self.assertEqual(destination.read_bytes(), valid)
+            with self.assertRaises(ValueError):
+                generate_compdb(destination, command(b'['), tmpdir)
+            self.assertEqual(destination.read_bytes(), valid)
+            with self.assertRaises(subprocess.CalledProcessError):
+                generate_compdb(destination, command(b'[]', 1), tmpdir)
+            self.assertEqual(destination.read_bytes(), valid)
+            self.assertEqual(list(destination.parent.glob('.compile_commands-*')), [])
 
     def test_compdb_ruby_checker(self) -> None:
         ruby = shutil.which('ruby')
