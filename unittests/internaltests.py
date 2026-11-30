@@ -1600,6 +1600,61 @@ Thread model: posix'''), '21.9.0')
                 actual = [m() for m in f(env, {'required': False, 'native': MachineChoice.HOST})]
                 self.assertListEqual([m.type_name for m in actual], ['cmake', 'pkgconfig'])
 
+    def test_mtest_noninteractive_spawn(self) -> None:
+        import asyncio
+        from mesonbuild import mtest
+
+        runner = mock.Mock()
+        runner.options.interactive = False
+        with mock.patch.object(mtest, 'is_windows', return_value=False), \
+                mock.patch.object(mtest, 'is_os2', return_value=False), \
+                mock.patch.object(mtest.asyncio, 'create_subprocess_exec',
+                                  new_callable=mock.AsyncMock) as spawn:
+            asyncio.run(mtest.SingleTestRunner._run_subprocess(
+                runner, ['test-program'], stdin=None, stdout=None,
+                stderr=None, env={}, cwd=None))
+            spawn.assert_awaited_once_with(
+                'test-program', stdin=None, stdout=None, stderr=None,
+                env={}, cwd=None, start_new_session=True, preexec_fn=None)
+
+    @unittest.skipUnless(os.name == 'posix', 'requires POSIX signals')
+    def test_mtest_interactive_spawn_failure_restores_sigint(self) -> None:
+        import asyncio
+        import signal
+        from mesonbuild import mtest
+
+        runner = mock.Mock()
+        runner.options.interactive = True
+        previous = signal.getsignal(signal.SIGINT)
+        with mock.patch.object(mtest.asyncio, 'create_subprocess_exec',
+                               new_callable=mock.AsyncMock,
+                               side_effect=OSError('spawn failed')):
+            with self.assertRaisesRegex(OSError, 'spawn failed'):
+                asyncio.run(mtest.SingleTestRunner._run_subprocess(
+                    runner, ['test-program'], stdin=None, stdout=None,
+                    stderr=None, env={}, cwd=None))
+        self.assertEqual(signal.getsignal(signal.SIGINT), previous)
+
+    def test_mtest_retains_only_test_metadata(self) -> None:
+        from mesonbuild import mtest
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            harness = mock.Mock()
+            harness.options.wd = tmpdir
+            harness.options.no_rebuild = True
+            harness.options.setup = None
+            harness.options.benchmark = False
+            harness.load_tests.return_value = []
+            model = argparse.Namespace(
+                test_setups={'project:default': object()},
+                project_name='project', test_setup_default_name='default')
+            with mock.patch.object(mtest.build, 'load', return_value=model):
+                mtest.TestHarness.load_metadata(harness)
+            self.assertIs(harness.test_setups, model.test_setups)
+            self.assertEqual(harness.project_name, 'project')
+            self.assertEqual(harness.options.setup, 'default')
+            self.assertNotIn('build_data', vars(harness))
+
     def test_compdb_atomic_publication(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
             destination = Path(tmpdir) / 'compile_commands.json'
