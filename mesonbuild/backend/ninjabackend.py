@@ -35,7 +35,7 @@ from ..mesonlib import (
 )
 from ..mesonlib import get_compiler_for_source, has_path_sep, is_parent_path, lookbehind, path_has_root
 from ..options import OptionKey
-from ..utils.compdb import publish_compdb
+from ..utils.compdb import generate_compdb
 from .backends import CleanTrees
 from ..build import GeneratedList, InvalidArguments
 
@@ -776,6 +776,10 @@ class NinjaBackend(backends.Backend):
         # fully created.
         os.replace(tempfilename, outfilename)
         mlog.cmd_ci_include(outfilename)  # For CI debugging
+        # The manifest has been published; release the transient backend
+        # representation before spawning Ninja tools that load it again.
+        self.ninja.build_elements.clear()
+        self.all_outputs.clear()
         # Refresh Ninja's caches. https://github.com/ninja-build/ninja/pull/1685
         # Cannot use when running with dyndeps: https://github.com/ninja-build/ninja/issues/1952
         if ((mesonlib.version_compare(self.ninja_version, '>= 1.12.0') or
@@ -824,8 +828,7 @@ class NinjaBackend(backends.Backend):
         ninja_compdb = self.ninja_command + ['-t', 'compdb'] + compdb_options + rules
         builddir = self.environment.get_build_dir()
         try:
-            jsondb = subprocess.check_output(ninja_compdb, cwd=builddir)
-            publish_compdb(Path(builddir) / 'compile_commands.json', jsondb)
+            generate_compdb(Path(builddir) / 'compile_commands.json', ninja_compdb, builddir)
         except (OSError, subprocess.SubprocessError, ValueError, RecursionError) as error:
             mlog.warning(f'Could not create compilation database: {error}', fatal=False)
 
