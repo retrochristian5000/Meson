@@ -1596,30 +1596,27 @@ class SingleTestRunner:
             signal.signal(signal.SIGINT, signal.SIG_IGN)
 
         def preexec_fn() -> None:
-            if self.options.interactive:
-                # Restore the SIGINT handler for the child process to
-                # ensure it can handle it.
-                signal.signal(signal.SIGINT, signal.SIG_DFL)
-            else:
-                # We don't want setsid() in gdb because gdb needs the
-                # terminal in order to handle ^C and not show tcsetpgrp()
-                # errors avoid not being able to use the terminal.
-                os.setsid()
+            # Only the interactive debugger needs a Python callback.
+            # Restore SIGINT for the child without creating a new session.
+            signal.signal(signal.SIGINT, signal.SIG_DFL)
 
         def postwait_fn() -> None:
             if self.options.interactive:
                 # Let us accept ^C again
                 signal.signal(signal.SIGINT, previous_sigint_handler)
 
-        p = await asyncio.create_subprocess_exec(*args,
-                                                 stdin=stdin,
-                                                 stdout=stdout,
-                                                 stderr=stderr,
-                                                 env=env,
-                                                 cwd=cwd,
-                                                 preexec_fn=preexec_fn if not (is_windows() or is_os2()) else None)
+        posix_session = not (is_windows() or is_os2())
+        try:
+            p = await asyncio.create_subprocess_exec(
+                *args, stdin=stdin, stdout=stdout, stderr=stderr,
+                env=env, cwd=cwd,
+                start_new_session=posix_session and not self.options.interactive,
+                preexec_fn=preexec_fn if posix_session and self.options.interactive else None)
+        except BaseException:
+            postwait_fn()
+            raise
         return TestSubprocess(p, stdout=stdout, stderr=stderr,
-                              postwait_fn=postwait_fn if not is_windows() else None)
+                              postwait_fn=postwait_fn if self.options.interactive else None)
 
     async def _run_cmd(self, harness: 'TestHarness', cmd: T.List[str]) -> None:
         if self.console_mode is ConsoleUser.INTERACTIVE:
@@ -1743,9 +1740,14 @@ class TestHarness:
                     if ret.returncode != 0:
                         raise TestException(f'Could not configure {self.options.wd!r}')
 
-            self.build_data = build.load(os.getcwd())
+            # Keep only the metadata needed by the test harness. Build
+            # targets and compiler graphs are not needed while tests run.
+            build_data = build.load(os.getcwd())
+            self.test_setups = build_data.test_setups
+            self.project_name = build_data.project_name
             if not self.options.setup:
-                self.options.setup = self.build_data.test_setup_default_name
+                self.options.setup = build_data.test_setup_default_name
+            del build_data
             if self.options.benchmark:
                 self.tests = self.load_tests('meson_benchmark_setup.dat')
             else:
@@ -1774,14 +1776,14 @@ class TestHarness:
 
     def get_test_setup(self, test: T.Optional[TestSerialisation]) -> build.TestSetup:
         if ':' in self.options.setup:
-            if self.options.setup not in self.build_data.test_setups:
+            if self.options.setup not in self.test_setups:
                 sys.exit(f"Unknown test setup '{self.options.setup}'.")
-            return self.build_data.test_setups[self.options.setup]
+            return self.test_setups[self.options.setup]
         else:
             full_name = test.project_name + ":" + self.options.setup
-            if full_name not in self.build_data.test_setups:
+            if full_name not in self.test_setups:
                 sys.exit(f"Test setup '{self.options.setup}' not found from project '{test.project_name}'.")
-            return self.build_data.test_setups[full_name]
+            return self.test_setups[full_name]
 
     def merge_setup_options(self, options: argparse.Namespace, test: TestSerialisation) -> T.Dict[str, str]:
         current = self.get_test_setup(test)
@@ -1987,7 +1989,7 @@ class TestHarness:
         # Accept both --exclude name and --exclude subproject:name.
         # For the main project, we also accept 'name' without qualification
         # for convenience.
-        if self.build_data.project_name == test.project_name and test.name in excluded_tests:
+        if self.project_name == test.project_name and test.name in excluded_tests:
             return False
         if f'{test.project_name}:{test.name}' in excluded_tests:
             return False
@@ -2268,7 +2270,7 @@ def rebuild_deps(ninja: T.List[str], wd: str, tests: T.List[TestSerialisation], 
             for d in t.depends:
                 if d in depends:
                     continue
-                depends.update(d)
+                depends.add(d)
                 targets.update(intro_targets[d])
     else:
         if benchmark:
@@ -2330,6 +2332,9 @@ def run(options: argparse.Namespace) -> int:
             # Disable, no point in trying to build anything later
             options.no_rebuild = True
 
+    # TestHarness reloads metadata after checking manifest freshness.
+    # Do not keep the first full build model alive during that load.
+    del b
     with TestHarness(options) as th:
         try:
             if options.list:
