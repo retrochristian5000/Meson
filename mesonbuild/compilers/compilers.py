@@ -832,7 +832,7 @@ class Compiler(HoldableObject, metaclass=SimpleABC):
                    dependencies: T.Optional[T.List['Dependency']] = None) -> RunResult:
         run_check_cache = self.environment.coredata.run_check_cache
         args = self.build_wrapper_args(extra_args, dependencies, CompileCheckMode('link'))
-        key = (code, tuple(args))
+        key: coredata.RunCheckCacheKey = (self._check_cache_identity(), code, tuple(args))
         if key in run_check_cache:
             old = run_check_cache[key]
             if ((os.name == 'posix' and old.returncode < 0) or
@@ -1020,6 +1020,12 @@ class Compiler(HoldableObject, metaclass=SimpleABC):
                 result.output_name = output
             yield result
 
+    def _check_cache_identity(self) -> coredata.CompilerCheckIdentity:
+        # The same driver and flags can produce different results in .c, .cpp,
+        # .m and .mm mode. Native and cross probes must also remain separate.
+        return (self.language, self.for_machine, self.get_id(), tuple(self.exelist),
+                self.version, self.full_version)
+
     @contextlib.contextmanager
     def cached_compile(self, code: 'mesonlib.FileOrString', *,
                        extra_args: T.Union[None, T.List[str], CompilerArgs] = None,
@@ -1029,7 +1035,7 @@ class Compiler(HoldableObject, metaclass=SimpleABC):
 
         # Calculate the key
         textra_args: T.Tuple[str, ...] = tuple(extra_args) if extra_args is not None else tuple()
-        key: coredata.CompilerCheckCacheKey = (tuple(self.exelist), self.version, code, textra_args, mode)
+        key: coredata.CompilerCheckCacheKey = (self._check_cache_identity(), code, textra_args, mode)
 
         # Check if not cached, and generate, otherwise get from the cache
         cache = self.environment.coredata.compiler_check_cache

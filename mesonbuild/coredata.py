@@ -34,9 +34,9 @@ if T.TYPE_CHECKING:
     from .cmdline import SharedCMDOptions
 
     OptionDictType = T.Dict[str, options.AnyOptionType]
-    CompilerCheckCacheKey = T.Tuple[T.Tuple[str, ...], str, FileOrString, T.Tuple[str, ...], CompileCheckMode]
-    # code, args
-    RunCheckCacheKey = T.Tuple[str, T.Tuple[str, ...]]
+    CompilerCheckIdentity = T.Tuple[Language, MachineChoice, str, T.Tuple[str, ...], str, T.Optional[str]]
+    CompilerCheckCacheKey = T.Tuple[CompilerCheckIdentity, FileOrString, T.Tuple[str, ...], CompileCheckMode]
+    RunCheckCacheKey = T.Tuple[CompilerCheckIdentity, str, T.Tuple[str, ...]]
 
 # Check major_versions_differ() if changing versioning scheme.
 #
