@@ -927,6 +927,11 @@ def detect_objc_compiler(env: 'Environment', for_machine: MachineChoice) -> 'Com
 def detect_objcpp_compiler(env: 'Environment', for_machine: MachineChoice) -> 'Compiler':
     return _detect_objc_or_objcpp_compiler(env, 'objcpp', for_machine)
 
+def _matches_objc_language(defines: T.Mapping[str, str], lang: str) -> bool:
+    """Reject fallback preprocessor results from plain C or C++."""
+    return '__OBJC__' in defines and ('__cplusplus' in defines) == (lang == 'objcpp')
+
+
 def _detect_objc_or_objcpp_compiler(env: 'Environment', lang: str, for_machine: MachineChoice) -> 'Compiler':
     from . import objc, objcpp
     popen_exceptions: T.Dict[str, T.Union[Exception, str]] = {}
@@ -941,14 +946,22 @@ def _detect_objc_or_objcpp_compiler(env: 'Environment', lang: str, for_machine: 
         except OSError as e:
             popen_exceptions[join_args(compiler + arg)] = e
             continue
+        if p.returncode != 0:
+            popen_exceptions[join_args(compiler + arg)] = err or out
+            continue
         version = search_version(out)
         if 'Free Software Foundation' in out:
-            defines = _get_gnu_compiler_defines(compiler, lang)
-            if not defines:
-                popen_exceptions[join_args(compiler)] = 'no pre-processor defines'
+            try:
+                defines = _get_gnu_compiler_defines(compiler, lang)
+            except EnvironmentException as e:
+                popen_exceptions[join_args(compiler)] = e
+                continue
+            if not _matches_objc_language(defines, lang):
+                popen_exceptions[join_args(compiler)] = f'preprocessor did not enter {lang} mode'
                 continue
             version = _get_gnu_version_from_defines(defines)
             comp = objc.GnuObjCCompiler if lang == 'objc' else objcpp.GnuObjCPPCompiler
+            env.add_lang_args(comp.language, comp, for_machine)
             linker = guess_nix_linker(env, compiler, comp, version, for_machine)
             c = comp(
                 ccache, compiler, version, for_machine, env,
@@ -960,14 +973,19 @@ def _detect_objc_or_objcpp_compiler(env: 'Environment', lang: str, for_machine: 
         if 'clang' in out:
             version = _get_clang_version(out)
             linker = None
-            defines = _get_clang_compiler_defines(compiler, lang)
-            if not defines:
-                popen_exceptions[join_args(compiler)] = 'no pre-processor defines'
+            try:
+                defines = _get_clang_compiler_defines(compiler, lang)
+            except EnvironmentException as e:
+                popen_exceptions[join_args(compiler)] = e
+                continue
+            if not _matches_objc_language(defines, lang):
+                popen_exceptions[join_args(compiler)] = f'preprocessor did not enter {lang} mode'
                 continue
             if 'Apple' in out:
                 comp = objc.AppleClangObjCCompiler if lang == 'objc' else objcpp.AppleClangObjCPPCompiler
             else:
                 comp = objc.ClangObjCCompiler if lang == 'objc' else objcpp.ClangObjCPPCompiler
+            env.add_lang_args(comp.language, comp, for_machine)
             if 'windows' in out or env.machines[for_machine].is_windows():
                 # If we're in a MINGW context this actually will use a gnu style ld
                 try:

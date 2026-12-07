@@ -55,7 +55,9 @@ class ObjCPPCompiler(CLikeCompiler, Compiler):
         return 'Objective-C++'
 
     def _sanity_check_source_code(self) -> str:
-        return '#import<stdio.h>\nclass MyClass;int main(void) { return 0; }\n'
+        return ('#if !defined(__OBJC__) || !defined(__cplusplus)\n'
+                '#error Expected Objective-C++ frontend\n#endif\n'
+                '#include <stddef.h>\nclass MyClass;\nint main() { return 0; }\n')
 
     def get_options(self) -> MutableKeyedOptionDictType:
         opts = super().get_options()

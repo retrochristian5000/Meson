@@ -48,7 +48,9 @@ class ObjCCompiler(CLikeCompiler, Compiler):
         return 'Objective-C'
 
     def _sanity_check_source_code(self) -> str:
-        return '#import<stddef.h>\nint main(void) { return 0; }\n'
+        return ('#if !defined(__OBJC__) || defined(__cplusplus)\n'
+                '#error Expected Objective-C frontend\n#endif\n'
+                '#include <stddef.h>\nint main(void) { return 0; }\n')
 
     def form_compileropt_key(self, basename: str) -> OptionKey:
         if basename == 'std':

@@ -1,4 +1,7 @@
-#import<stdio.h>
+#if !defined(__OBJC__) || defined(__cplusplus)
+#error Expected Objective-C mode for .m
+#endif
+#include <stdio.h>
 
 int main(void)
 {
