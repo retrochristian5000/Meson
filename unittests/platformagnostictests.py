@@ -28,6 +28,28 @@ class PlatformAgnosticTests(BasePlatformTests):
     Tests that does not need to run on all platforms during CI
     '''
 
+    def test_compiler_environment_alias_precedence(self):
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        from mesonbuild.environment import Environment
+        from mesonbuild.mesonlib import PerMachine
+
+        def detect(values, configured=None):
+            host = SimpleNamespace(binaries=dict(configured or {}))
+            build = SimpleNamespace(binaries={})
+            fake_env = SimpleNamespace(binaries=PerMachine(build, host),
+                                       is_cross_build=lambda: False)
+            with patch.dict(os.environ, values, clear=True):
+                Environment._set_default_binaries_from_env(fake_env)
+            return host.binaries.get('objcpp_ld')
+
+        self.assertEqual(detect({'OBJCXX_LD': 'new-ld', 'OBJCPP_LD': 'old-ld'}),
+                         ['new-ld'])
+        self.assertEqual(detect({'OBJCPP_LD': 'old-ld'}), ['old-ld'])
+        self.assertEqual(detect({'OBJCXX_LD': 'new-ld', 'OBJCPP_LD': 'old-ld'},
+                                {'objcpp_ld': ['native-file-ld']}),
+                         ['native-file-ld'])
+
     def test_relative_find_program(self):
         '''
         Tests that find_program() with a relative path does not find the program

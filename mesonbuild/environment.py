@@ -409,8 +409,10 @@ class Environment:
         For example, pkg-config can be set via PKG_CONFIG, or in the machine
         file. We want to set the default to the env variable.
         """
-        opts = itertools.chain(envconfig.DEPRECATED_ENV_PROG_MAP.items(),
-                               envconfig.ENV_VAR_PROG_MAP.items())
+        # Machine-file binaries already take precedence via setdefault().
+        # Current environment names must win over deprecated aliases.
+        opts = itertools.chain(envconfig.ENV_VAR_PROG_MAP.items(),
+                               envconfig.DEPRECATED_ENV_PROG_MAP.items())
 
         for (name, evars), for_machine in itertools.product(opts, MachineChoice):
             for evar in evars:
