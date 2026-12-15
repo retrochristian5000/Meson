@@ -199,6 +199,10 @@ class CMakeStateCache:
             self.__cache[language] = {}
         self.__cache[language].update(variables)
 
+    def clear(self) -> None:
+        self.__cache.clear()
+        self.cmake_cache.clear()
+
     @property
     def languages(self) -> T.Set[str]:
         return set(self.__cache.keys())
@@ -368,6 +372,8 @@ class CoreData:
         self.deps.build.clear()
         self.compiler_check_cache.clear()
         self.run_check_cache.clear()
+        self.cmake_cache.host.clear()
+        self.cmake_cache.build.clear()
 
     def get_nondefault_buildtype_args(self) -> T.List[T.Union[T.Tuple[str, str, str], T.Tuple[str, bool, bool]]]:
         result: T.List[T.Union[T.Tuple[str, str, str], T.Tuple[str, bool, bool]]] = []

@@ -60,6 +60,43 @@ from .helpers import *
 
 class InternalTests(unittest.TestCase):
 
+    def test_clear_cache_resets_cmake_compiler_state(self):
+        env = get_fake_env()
+        states = (env.coredata.cmake_cache.build, env.coredata.cmake_cache.host)
+        self.assertIsNot(states[0], states[1])
+        for index, state in enumerate(states):
+            state.update('c', {'CMAKE_C_COMPILER': [f'/old/{index}/clang']})
+            state.cmake_cache['CMAKE_OSX_SYSROOT'] = mock.Mock()
+        env.coredata.clear_cache()
+        for state in states:
+            self.assertEqual(state.languages, set())
+            self.assertEqual(list(state.items()), [])
+            self.assertEqual(state.cmake_cache, {})
+        env.coredata.clear_cache()
+
+    def test_cmake_compiler_info_dir_discards_old_probe_state(self):
+        from mesonbuild.cmake.toolchain import CMakeToolchain
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            toolchain = CMakeToolchain.__new__(CMakeToolchain)
+            toolchain.env = mock.Mock(scratch_dir=tmpdir)
+            toolchain.for_machine = MachineChoice.BUILD
+            build = toolchain._prepare_compiler_info_dir()
+            toolchain.for_machine = MachineChoice.HOST
+            host = toolchain._prepare_compiler_info_dir()
+            self.assertNotEqual(build, host)
+            for directory in (build, host):
+                (directory / 'CMakeCache.txt').write_text('old SDK')
+                (directory / 'CMakeFiles').mkdir()
+                (directory / 'CMakeFiles' / 'compiler.cmake').write_text('old compiler')
+                (directory / 'keep.log').write_text('diagnostic')
+            self.assertEqual(toolchain._prepare_compiler_info_dir(), host)
+            self.assertFalse((host / 'CMakeCache.txt').exists())
+            self.assertFalse((host / 'CMakeFiles').exists())
+            self.assertTrue((host / 'keep.log').is_file())
+            self.assertTrue((build / 'CMakeCache.txt').is_file())
+            self.assertTrue((build / 'CMakeFiles').is_dir())
+
     def test_cmake_skip_compiler_test_invalid(self):
         properties = mesonbuild.envconfig.Properties({'cmake_skip_compiler_test': True})
         with self.assertRaisesRegex(

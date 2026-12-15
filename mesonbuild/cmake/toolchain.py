@@ -224,6 +224,16 @@ class CMakeToolchain:
                 return True
             return arg.startswith('-')
 
+    def _prepare_compiler_info_dir(self) -> Path:
+        # CMake retains its own probe state independently of Meson's cache.
+        build_dir = Path(self.env.scratch_dir) / '__CMake_compiler_info__' / self.for_machine.name.lower()
+        build_dir.mkdir(parents=True, exist_ok=True)
+        (build_dir / 'CMakeCache.txt').unlink(missing_ok=True)
+        cmake_files = build_dir / 'CMakeFiles'
+        if cmake_files.exists():
+            shutil.rmtree(cmake_files)
+        return build_dir
+
     def update_cmake_compiler_state(self) -> None:
         # Check if all variables are already cached
         if self.cmakestate.languages.issuperset(self.compilers.keys()):
@@ -238,8 +248,7 @@ class CMakeToolchain:
             project(CompInfo {' '.join(lang_ids)})
         ''')
 
-        build_dir = Path(self.env.scratch_dir) / '__CMake_compiler_info__'
-        build_dir.mkdir(parents=True, exist_ok=True)
+        build_dir = self._prepare_compiler_info_dir()
         cmake_file = build_dir / 'CMakeLists.txt'
         cmake_file.write_text(cmake_content, encoding='utf-8')
 
