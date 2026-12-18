@@ -1756,6 +1756,71 @@ Thread model: posix'''), '21.9.0')
             self.assertEqual(harness.options.setup, 'default')
             self.assertNotIn('build_data', vars(harness))
 
+    def test_backend_metadata_survives_failed_serialization(self) -> None:
+        from mesonbuild import build
+        from mesonbuild.backend.backends import Backend
+
+        dump = pickle.dump
+        with tempfile.TemporaryDirectory() as tmpdir:
+            env = get_fake_env(tmpdir, os.path.join(tmpdir, 'build'))
+            model = build.Build(env)
+            backend = Backend(model)
+            scratch = Path(env.get_scratch_dir())
+            coredata_before = env.coredata
+            writers = [
+                ('build.dat', lambda: build.save(model, str(scratch / 'build.dat')), 0),
+                ('meson_test_setup.dat', backend.serialize_tests, 0),
+                ('meson_benchmark_setup.dat', backend.serialize_tests, 1),
+                ('install.dat', backend.create_install_data_files, 0),
+                ('regeninfo.dump', backend.generate_regen_info, 0),
+            ]
+            with (mock.patch.object(backend, 'get_regen_filelist', return_value=[]),
+                  mock.patch.object(env, 'get_build_command', return_value=['meson'])):
+                for name, write, successful_dumps in writers:
+                    with self.subTest(name=name):
+                        destination = scratch / name
+                        original = pickle.dumps(['last good metadata'])
+                        destination.write_bytes(original)
+                        mtime = destination.stat().st_mtime_ns
+
+                        remaining = successful_dumps
+
+                        def fail_during_dump(obj: object, output: T.BinaryIO) -> None:
+                            nonlocal remaining
+                            if remaining:
+                                remaining -= 1
+                                dump(obj, output)
+                                return
+                            output.write(b'incomplete pickle')
+                            raise OSError('simulated metadata write failure')
+
+                        with mock.patch.object(pickle, 'dump', side_effect=fail_during_dump):
+                            with self.assertRaisesRegex(OSError, 'simulated metadata write failure'):
+                                write()
+                        self.assertEqual(destination.read_bytes(), original)
+                        self.assertEqual(destination.stat().st_mtime_ns, mtime)
+                        self.assertIs(env.coredata, coredata_before)
+                        self.assertEqual(list(scratch.glob('.meson-pickle-*')), [])
+
+    def test_pickle_publication_preserves_mode_and_cleans_up(self) -> None:
+        from mesonbuild.mesonlib import pickle_save
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            destination = Path(tmpdir) / 'data.dat'
+            pickle_save(['old'], str(destination))
+            if not is_windows():
+                destination.chmod(0o640)
+            original_mode = stat.S_IMODE(destination.stat().st_mode)
+            with mock.patch('mesonbuild.utils.universal.os.replace',
+                            side_effect=OSError('simulated publication failure')):
+                with self.assertRaisesRegex(OSError, 'simulated publication failure'):
+                    pickle_save(['new'], str(destination))
+            self.assertEqual(pickle.loads(destination.read_bytes()), ['old'])
+            self.assertEqual(list(destination.parent.iterdir()), [destination])
+            pickle_save(['new'], str(destination))
+            self.assertEqual(pickle.loads(destination.read_bytes()), ['new'])
+            self.assertEqual(stat.S_IMODE(destination.stat().st_mode), original_mode)
+
     def test_compdb_atomic_publication(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
             destination = Path(tmpdir) / 'compile_commands.json'

@@ -10,7 +10,6 @@ import copy
 import hashlib
 import itertools, pathlib
 import os
-import pickle
 import re
 import textwrap
 import typing as T
@@ -26,7 +25,7 @@ from .mesonlib import (
     OrderedSet, classify_unity_sources, ROOT_SUBPROJECT,
     get_filenames_templates_dict, substitute_values, has_path_sep,
     is_parent_path, relpath, PerMachineDefaultable,
-    MesonBugException, EnvironmentVariables, pickle_load, lazy_property,
+    MesonBugException, EnvironmentVariables, pickle_load, pickle_save, lazy_property,
     unwrap,
 )
 from .options import OptionKey
@@ -3638,7 +3637,6 @@ def save(obj: Build, filename: str) -> None:
     cdata = obj.environment.coredata
     obj.environment.coredata = None
     try:
-        with open(filename, 'wb') as f:
-            pickle.dump(obj, f)
+        pickle_save(obj, filename)
     finally:
         obj.environment.coredata = cdata

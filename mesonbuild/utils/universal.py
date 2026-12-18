@@ -165,6 +165,7 @@ __all__ = [
     'path_is_in_root',
     'pathname_sort_key',
     'pickle_load',
+    'pickle_save',
     'Popen_safe',
     'Popen_safe_logged',
     'quiet_git',
@@ -2640,6 +2641,21 @@ def generate_list(func: T.Callable[_P, T.Generator[_T, None, None]]) -> T.Callab
         return list(func(*args, **kwargs))
 
     return wrapper
+
+
+def pickle_save(obj: object, filename: str) -> None:
+    """Publish a complete pickle without truncating an existing file."""
+    with TemporaryDirectory(dir=os.path.dirname(filename) or '.', prefix='.meson-pickle-') as tempdir:
+        temporary = os.path.join(tempdir, 'data')
+        with open(temporary, 'wb') as f:
+            pickle.dump(obj, f)
+        try:
+            mode = stat.S_IMODE(os.stat(filename).st_mode)
+        except FileNotFoundError:
+            pass
+        else:
+            os.chmod(temporary, mode)
+        os.replace(temporary, filename)
 
 
 def pickle_load(filename: str, object_name: str, object_type: T.Type[_PL], suggest_reconfigure: bool = True) -> _PL:

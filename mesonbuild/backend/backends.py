@@ -12,7 +12,6 @@ import copy
 import enum
 import json
 import os
-import pickle
 import re
 import shlex
 import shutil
@@ -873,18 +872,15 @@ class Backend:
         digest = hasher.hexdigest()
         scratch_file = f'meson_exe_{basename}_{digest}.dat'
         exe_data = os.path.join(self.environment.get_scratch_dir(), scratch_file)
-        with open(exe_data, 'wb') as f:
-            pickle.dump(es, f)
+        mesonlib.pickle_save(es, exe_data)
         return (self.environment.get_build_command() + ['--internal', 'exe', '--unpickle', exe_data],
                 ', '.join(reasons))
 
     def serialize_tests(self) -> T.Tuple[str, str]:
         test_data = os.path.join(self.environment.get_scratch_dir(), 'meson_test_setup.dat')
-        with open(test_data, 'wb') as datafile:
-            self.write_test_file(datafile)
+        mesonlib.pickle_save(self.create_test_serialisation(self.build.get_tests()), test_data)
         benchmark_data = os.path.join(self.environment.get_scratch_dir(), 'meson_benchmark_setup.dat')
-        with open(benchmark_data, 'wb') as datafile:
-            self.write_benchmark_file(datafile)
+        mesonlib.pickle_save(self.create_test_serialisation(self.build.get_benchmarks()), benchmark_data)
         return test_data, benchmark_data
 
     def determine_linker_and_stdlib_args(self, target: build.BuildTarget) -> T.Tuple[T.Union['Compiler', 'StaticLinker'], T.List[str]]:
@@ -1317,12 +1313,6 @@ class Backend:
 
         return list(internal_deps) + list(external_deps)
 
-    def write_benchmark_file(self, datafile: T.BinaryIO) -> None:
-        self.write_test_serialisation(self.build.get_benchmarks(), datafile)
-
-    def write_test_file(self, datafile: T.BinaryIO) -> None:
-        self.write_test_serialisation(self.build.get_tests(), datafile)
-
     def create_test_serialisation(self, tests: T.List['Test']) -> T.List[TestSerialisation]:
         arr: T.List[TestSerialisation] = []
         for t in sorted(tests, key=lambda tst: -1 * tst.priority):
@@ -1422,9 +1412,6 @@ class Backend:
             arr.append(ts)
         return arr
 
-    def write_test_serialisation(self, tests: T.List['Test'], datafile: T.BinaryIO) -> None:
-        pickle.dump(self.create_test_serialisation(tests), datafile)
-
     def construct_target_rel_paths(self, t: build.AnyTargetType, workdir: T.Optional[str]) -> T.List[str]:
         target_dir = self.get_target_dir(t)
         # ensure that test executables can be run when passed as arguments
@@ -1491,8 +1478,7 @@ class Backend:
                               deps)
         filename = os.path.join(self.environment.get_scratch_dir(),
                                 'regeninfo.dump')
-        with open(filename, 'wb') as f:
-            pickle.dump(regeninfo, f)
+        mesonlib.pickle_save(regeninfo, filename)
 
     def check_clock_skew(self, file_list: T.Iterable[str]) -> None:
         # If a file that leads to reconfiguration has a time
@@ -1830,8 +1816,7 @@ class Backend:
 
     def create_install_data_files(self) -> None:
         install_data_file = os.path.join(self.environment.get_scratch_dir(), 'install.dat')
-        with open(install_data_file, 'wb') as ofile:
-            pickle.dump(self.create_install_data(), ofile)
+        mesonlib.pickle_save(self.create_install_data(), install_data_file)
 
     def guess_install_tag(self, fname: str, outdir: T.Optional[str] = None) -> T.Optional[str]:
         prefix = self.environment.get_prefix()
