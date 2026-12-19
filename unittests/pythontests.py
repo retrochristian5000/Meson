@@ -38,6 +38,27 @@ class PythonTests(BasePlatformTests):
             self.init(testdir, extra_args=['-Dpython=dir'])
         self.wipe()
 
+    def test_setup_and_install_with_strict_resource_warnings(self):
+        if self.backend is not Backend.ninja:
+            raise self.skipTest('Test requires the Ninja install backend.')
+        env = {
+            'PYTHONWARNINGS': ('error:path is deprecated:DeprecationWarning,'
+                               'error:read_binary is deprecated:DeprecationWarning'),
+        }
+        with TemporaryDirectoryWinProof() as directory:
+            src = pathlib.Path(directory)
+            (src / 'meson.build').write_text(
+                "project('python resource probe')\n"
+                "python = import('python').find_installation()\n"
+                "python.install_sources('resource_probe.py')\n",
+                encoding='utf-8')
+            (src / 'resource_probe.py').write_text('VALUE = 7\n', encoding='utf-8')
+            self.init(str(src), override_envvars=env,
+                      extra_args=['-Dpython.bytecompile=0'])
+            self.install(override_envvars=env)
+            self.assertEqual(len(list(pathlib.Path(self.installdir).rglob(
+                'resource_probe.*.pyc'))), 1)
+
     def test_dist(self):
         with TemporaryDirectoryWinProof() as dirstr:
             dirobj = pathlib.Path(dirstr)

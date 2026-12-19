@@ -224,7 +224,8 @@ class BasicPythonExternalProgram(ExternalProgram):
 
         import importlib.resources
 
-        with importlib.resources.path('mesonbuild.scripts', 'python_info.py') as f:
+        probe = importlib.resources.files('mesonbuild.scripts').joinpath('python_info.py')
+        with importlib.resources.as_file(probe) as f:
             cmd = self.get_command() + [str(f)]
             env = os.environ.copy()
             env['SETUPTOOLS_USE_DISTUTILS'] = 'stdlib'

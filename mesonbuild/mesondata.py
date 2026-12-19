@@ -17,22 +17,13 @@ class DataFile:
 
     def write_once(self, path: Path) -> None:
         if not path.exists():
-            data = importlib.resources.read_text( # [ignore encoding] it's on the next lines, Mr. Lint
-                    ('mesonbuild' / self.path.parent).as_posix().replace('/', '.'),
-                    self.path.name,
-                    encoding='utf-8')
-            path.write_text(data, encoding='utf-8')
+            resource = importlib.resources.files('mesonbuild').joinpath(self.path.as_posix())
+            path.write_text(resource.read_text(encoding='utf-8'), encoding='utf-8')
 
     def write_to_private(self, env: 'Environment') -> Path:
-        try:
-            # The issue that mypy/pyright see here is caused by a bug in typeshed:
-            # https://github.com/python/typeshed/pull/15108
-            resource = importlib.resources.files('mesonbuild') / self.path  # type: ignore[operator]
-            if isinstance(resource, Path):
-                return resource
-        except AttributeError:
-            # fall through to zipapp compatible code
-            pass
+        resource = importlib.resources.files('mesonbuild').joinpath(self.path.as_posix())
+        if isinstance(resource, Path):
+            return resource
 
         out_file = Path(env.scratch_dir) / 'data' / self.path.name
         out_file.parent.mkdir(exist_ok=True)
