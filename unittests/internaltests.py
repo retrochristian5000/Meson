@@ -1695,6 +1695,20 @@ Thread model: posix'''), '21.9.0')
                 actual = [m() for m in f(env, {'required': False, 'native': MachineChoice.HOST})]
                 self.assertListEqual([m.type_name for m in actual], ['cmake', 'pkgconfig'])
 
+    def test_mtest_log_preview_keeps_splitlines_behavior(self) -> None:
+        from mesonbuild import mtest
+
+        for log in ('', 'one', 'one\n', 'first\n\nlast\n',
+                    'first\r\nsecond\rlast', 'first\x85second\u2028last\u2029',
+                    'first\vsecond\fthird\x1clast',
+                    'head\r\n' + 'x' * 8191, '\n' * 10000,
+                    'short line\n' * 50000 + 'last'):
+            lines = log.splitlines()
+            for limit in (0, -1, 1, 2, 3, 100):
+                with self.subTest(length=len(log), limit=limit):
+                    expected = None if len(lines) < limit else '\n'.join(lines[-limit:])
+                    self.assertEqual(mtest._last_log_lines(log, limit), expected)
+
     def test_mtest_live_output_before_eof(self) -> None:
         import asyncio
         from mesonbuild import mtest

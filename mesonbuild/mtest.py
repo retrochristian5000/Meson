@@ -536,6 +536,37 @@ class TestFileLogger(TestLogger):
             self.file = None
 
 
+_LOG_LINE_BREAK = re.compile(r'[\n\r\v\f\x1c-\x1e\x85\u2028\u2029]')
+
+
+def _last_log_lines(log: str, limit: int) -> T.Optional[str]:
+    """Return a normalized preview, or None if the complete log fits."""
+    if limit <= 0:
+        # Keep the previous behavior for explicitly non-positive limits.
+        return '\n'.join(log.splitlines()[-limit:])
+    if not log:
+        return None
+
+    # Search a bounded block at a time, from the end. Splitting the entire log
+    # would allocate one string per line even when we print only a short tail.
+    count = 1
+    end = len(log)
+    while end:
+        start = max(0, end - 8192)
+        for match in reversed(list(_LOG_LINE_BREAK.finditer(log, start, end))):
+            after = match.end()
+            # splitlines() treats CRLF as one boundary and does not add a line
+            # after a trailing separator. Check past the block boundary too.
+            if after == len(log) or (match[0] == '\r' and log[after] == '\n'):
+                continue
+            if count == limit:
+                return '\n'.join(log[after:].splitlines())
+            count += 1
+        end = start
+
+    return '\n'.join(log.splitlines()) if count == limit else None
+
+
 class ConsoleLogger(TestLogger):
     ASCII_SPINNER = ['..', ':.', '.:']
     SPINNER = ["\U0001f311", "\U0001f312", "\U0001f313", "\U0001f314",
@@ -694,11 +725,10 @@ class ConsoleLogger(TestLogger):
         if result.verbose:
             return log
 
-        lines = log.splitlines()
-        if len(lines) < self.max_lines:
+        tail = _last_log_lines(log, self.max_lines)
+        if tail is None:
             return log
-        else:
-            return str(mlog.bold(f'Listing only the last {self.max_lines} lines from a long log.\n')) + '\n'.join(lines[-self.max_lines:])
+        return str(mlog.bold(f'Listing only the last {self.max_lines} lines from a long log.\n')) + tail
 
     def print_log(self, harness: 'TestHarness', result: 'TestRun') -> None:
         if not result.verbose:
