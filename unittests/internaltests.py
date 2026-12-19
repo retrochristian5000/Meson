@@ -2543,6 +2543,8 @@ Thread model: posix'''), '21.9.0')
             ('amd64', 'x86_64'),
             ('x64', 'x86_64'),
             ('i86pc', 'x86_64'),  # Solaris
+            ('arm64', 'aarch64'),
+            ('arm64e', 'aarch64'),
             ('aarch64', 'aarch64'),
             ('aarch64_be', 'aarch64'),
         ]
@@ -2592,6 +2594,8 @@ Thread model: posix'''), '21.9.0')
             ('mips64', 'mips'),
             ('mips', 'mips'),
             ('mipsel', 'mips'),
+            ('arm64', 'aarch64'),
+            ('arm64e', 'aarch64'),
             ('aarch64', 'aarch64'),
             ('aarch64_be', 'aarch64'),
         ]

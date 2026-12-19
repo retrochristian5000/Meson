@@ -627,7 +627,8 @@ def detect_cpu_family(compilers: CompilerDict) -> str:
         trial = 'x86'
     elif trial == 'bepc':
         trial = 'x86'
-    elif trial == 'arm64':
+    elif trial in {'arm64', 'arm64e'}:
+        # arm64e is a distinct Darwin ABI, not a different CPU family.
         trial = 'aarch64'
     elif trial.startswith('aarch64'):
         # This can be `aarch64_be`
