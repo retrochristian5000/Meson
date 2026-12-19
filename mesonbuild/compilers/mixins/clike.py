@@ -34,7 +34,6 @@ from .visualstudio import VisualStudioLikeCompiler
 if T.TYPE_CHECKING:
     from ...dependencies import Dependency
     from ..._typing import ImmutableListProtocol
-    from ...environment import Environment
     from ...compilers.compilers import Compiler
 else:
     # This is a bit clever, for mypy we pretend that these mixins descend from
@@ -1092,25 +1091,29 @@ class CLikeCompiler(Compiler):
             return cls._sort_shlibs_openbsd(glob.glob(f))
         return [f]
 
-    @staticmethod
-    def _get_file_from_list(env: Environment, paths: T.List[str]) -> T.Optional[Path]:
+    @functools.lru_cache()
+    def _targets_darwin_arm64e(self) -> bool:
+        return self.get_define('__arm64e__', '', [], None)[0] is not None
+
+    def _darwin_library_arch_ok(self, path: str) -> bool:
         '''
-        Check whether the library exists by filename. On macOS, we also
-        check if the library matches our target architecture.
+        On macOS, check that a library has a slice for our target. The link
+        test cannot: it allows undefined symbols, so ld drops a wrong-arch
+        library with only a warning, and static libraries skip it entirely.
         '''
-        for p in paths:
-            if os.path.isfile(p):
-
-                if env.machines.host.is_darwin() and env.machines.build.is_darwin():
-                    # Run `lipo` and check if the library supports the arch we want
-                    archs = mesonlib.darwin_get_object_archs(p)
-                    if not archs or env.machines.host.cpu_family not in archs:
-                        mlog.debug(f'Rejected {p}, supports {archs} but need {env.machines.host.cpu_family}')
-                        continue
-
-                return Path(p)
-
-        return None
+        if not (self.info.is_darwin() and self.environment.machines.build.is_darwin()):
+            return True
+        lipo_archs = mesonlib.darwin_get_object_lipo_archs(path)
+        if not lipo_archs:
+            # e.g. a .tbd stub; leave it to the linker
+            return True
+        cpu_family = self.info.cpu_family
+        arm64e = cpu_family == 'aarch64' and self._targets_darwin_arm64e()
+        if mesonlib.darwin_library_matches_target(lipo_archs, cpu_family, arm64e):
+            return True
+        need = 'arm64e' if arm64e else cpu_family
+        mlog.debug(f'Rejected {path}, supports {list(lipo_archs)} but need {need}')
+        return False
 
     @functools.lru_cache()
     def output_is_64bit(self) -> bool:
@@ -1163,6 +1166,8 @@ class CLikeCompiler(Compiler):
                 trial_result = ""
                 for trial in trials:
                     if not os.path.isfile(trial):
+                        continue
+                    if not self._darwin_library_arch_ok(trial):
                         continue
 
                     # Check if an argument to find_library is usable:

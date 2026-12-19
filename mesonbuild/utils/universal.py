@@ -103,6 +103,8 @@ __all__ = [
     'classify_unity_sources',
     'current_vs_supports_modules',
     'darwin_get_object_archs',
+    'darwin_get_object_lipo_archs',
+    'darwin_library_matches_target',
     'default_libdir',
     'default_libexecdir',
     'default_prefix',
@@ -817,18 +819,18 @@ def is_os400() -> bool:
     return platform.system().lower() == 'os400'
 
 @lru_cache(maxsize=None)
-def darwin_get_object_archs(objpath: str) -> 'ImmutableListProtocol[str]':
+def darwin_get_object_lipo_archs(objpath: str) -> T.Optional[T.Tuple[str, ...]]:
     '''
-    For a specific object (executable, static library, dylib, etc), run `lipo`
-    to fetch the list of archs supported by it. Supports both thin objects and
-    'fat' objects.
+    Return the architecture names `lipo -info` reports for an object, thin or
+    fat, e.g. ('x86_64', 'arm64e', 'arm64e.x1'), or None if lipo cannot read it.
     '''
     _, stdo, stderr = Popen_safe(['lipo', '-info', objpath])
     if not stdo:
         mlog.debug(f'lipo {objpath}: {stderr}')
         return None
-    stdo = stdo.rsplit(': ', 1)[1]
+    return tuple(stdo.rsplit(': ', 1)[1].split())
 
+def _darwin_lipo_to_meson_archs(lipo_archs: T.Iterable[str]) -> T.List[str]:
     # Convert from lipo-style archs to meson-style CPUs
     map_arch = {
         'i386': 'x86',
@@ -837,14 +839,41 @@ def darwin_get_object_archs(objpath: str) -> 'ImmutableListProtocol[str]':
         'ppc7400': 'ppc',
         'ppc970': 'ppc',
     }
-    lipo_archs = stdo.split()
+    lipo_archs = list(lipo_archs)
     meson_archs = [map_arch.get(lipo_arch, lipo_arch) for lipo_arch in lipo_archs]
 
     # Add generic name for armv7 and armv7s
-    if 'armv7' in stdo:
+    if any(lipo_arch.startswith('armv7') for lipo_arch in lipo_archs):
         meson_archs.append('arm')
 
     return meson_archs
+
+@lru_cache(maxsize=None)
+def darwin_get_object_archs(objpath: str) -> 'ImmutableListProtocol[str]':
+    '''
+    For a specific object (executable, static library, dylib, etc), run `lipo`
+    to fetch the list of archs supported by it, as meson CPU families.
+    '''
+    lipo_archs = darwin_get_object_lipo_archs(objpath)
+    if lipo_archs is None:
+        return None
+    return _darwin_lipo_to_meson_archs(lipo_archs)
+
+def darwin_library_matches_target(lipo_archs: T.Iterable[str], cpu_family: str,
+                                  arm64e: bool) -> bool:
+    '''
+    Whether a library with these lipo slices can be linked into, and loaded
+    by, code built for `cpu_family`.
+
+    meson's cpu_family cannot tell arm64e from arm64. dyld refuses to load an
+    arm64 slice into an arm64e process, so arm64e code needs a real arm64e
+    slice. arm64e.x1 (macOS 27) is a distinct subtype and is not accepted as
+    a substitute for either.
+    '''
+    lipo_archs = tuple(lipo_archs)
+    if arm64e:
+        return 'arm64e' in lipo_archs
+    return cpu_family in _darwin_lipo_to_meson_archs(lipo_archs)
 
 def windows_detect_native_arch() -> str:
     """

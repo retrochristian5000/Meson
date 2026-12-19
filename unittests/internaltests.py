@@ -104,6 +104,50 @@ class InternalTests(unittest.TestCase):
                 '"True" is not a valid value for cmake_skip_compiler_test'):
             properties.get_cmake_skip_compiler_test()
 
+    def test_darwin_library_matches_target(self):
+        from mesonbuild.mesonlib import darwin_library_matches_target as matches
+
+        # dyld will not load an arm64 slice into an arm64e process.
+        self.assertFalse(matches(('arm64',), 'aarch64', True))
+        self.assertFalse(matches(('x86_64', 'arm64'), 'aarch64', True))
+        self.assertTrue(matches(('arm64e',), 'aarch64', True))
+        self.assertTrue(matches(('x86_64', 'arm64e', 'arm64e.x1'), 'aarch64', True))
+        # arm64e.x1 is its own subtype, not a stand-in for arm64e or arm64.
+        self.assertFalse(matches(('arm64e.x1',), 'aarch64', True))
+        self.assertFalse(matches(('arm64e.x1',), 'aarch64', False))
+        # Plain arm64 code may use arm64e libraries.
+        self.assertTrue(matches(('arm64',), 'aarch64', False))
+        self.assertTrue(matches(('arm64e',), 'aarch64', False))
+        self.assertFalse(matches(('x86_64',), 'aarch64', False))
+        self.assertTrue(matches(('i386', 'x86_64'), 'x86', False))
+        self.assertTrue(matches(('armv7s',), 'arm', False))
+
+    def test_find_library_rejects_wrong_darwin_slice(self):
+        from mesonbuild.compilers.mixins.clike import CLikeCompiler
+
+        def compiler(cpu_family: str, arm64e: bool) -> T.Any:
+            info = mesonbuild.envconfig.MachineInfo(
+                system='darwin', cpu_family=cpu_family, cpu=cpu_family,
+                endian='little', kernel='xnu', subsystem='macos')
+            return mock.Mock(
+                info=info,
+                environment=mock.Mock(machines=mock.Mock(build=info)),
+                _targets_darwin_arm64e=lambda: arm64e)
+
+        def arch_ok(comp: T.Any, lipo_archs: T.Optional[T.Tuple[str, ...]]) -> bool:
+            with mock.patch('mesonbuild.mesonlib.darwin_get_object_lipo_archs',
+                            return_value=lipo_archs):
+                return CLikeCompiler._darwin_library_arch_ok(comp, '/opt/lib/libz.dylib')
+
+        arm64e = compiler('aarch64', True)
+        self.assertFalse(arch_ok(arm64e, ('arm64',)))
+        self.assertTrue(arch_ok(arm64e, ('arm64', 'arm64e')))
+        # lipo cannot classify .tbd stubs; the linker decides those.
+        self.assertTrue(arch_ok(arm64e, None))
+        arm64 = compiler('aarch64', False)
+        self.assertTrue(arch_ok(arm64, ('arm64',)))
+        self.assertFalse(arch_ok(arm64, ('x86_64',)))
+
     def test_machine_info_is_ohos(self):
         def machine(system: str, subsystem: str) -> mesonbuild.envconfig.MachineInfo:
             return mesonbuild.envconfig.MachineInfo(
