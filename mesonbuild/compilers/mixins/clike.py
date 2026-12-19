@@ -34,6 +34,7 @@ from .visualstudio import VisualStudioLikeCompiler
 if T.TYPE_CHECKING:
     from ...dependencies import Dependency
     from ..._typing import ImmutableListProtocol
+    from ...environment import Environment
     from ...compilers.compilers import Compiler
 else:
     # This is a bit clever, for mypy we pretend that these mixins descend from
@@ -1090,6 +1091,26 @@ class CLikeCompiler(Compiler):
             # so we have to do an isfile test on it later
             return cls._sort_shlibs_openbsd(glob.glob(f))
         return [f]
+
+    @staticmethod
+    def _get_file_from_list(env: Environment, paths: T.List[str]) -> T.Optional[Path]:
+        '''
+        Check whether the library exists by filename. On macOS, we also
+        check if the library matches our target architecture.
+        '''
+        for p in paths:
+            if os.path.isfile(p):
+
+                if env.machines.host.is_darwin() and env.machines.build.is_darwin():
+                    # Run `lipo` and check if the library supports the arch we want
+                    archs = mesonlib.darwin_get_object_archs(p)
+                    if not archs or env.machines.host.cpu_family not in archs:
+                        mlog.debug(f'Rejected {p}, supports {archs} but need {env.machines.host.cpu_family}')
+                        continue
+
+                return Path(p)
+
+        return None
 
     @functools.lru_cache()
     def _targets_darwin_arm64e(self) -> bool:

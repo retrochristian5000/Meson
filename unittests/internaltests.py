@@ -148,6 +148,20 @@ class InternalTests(unittest.TestCase):
         self.assertTrue(arch_ok(arm64, ('arm64',)))
         self.assertFalse(arch_ok(arm64, ('x86_64',)))
 
+    def test_ninja_guesses_external_library_path(self):
+        # The Ninja backend resolves -l libraries through CCompiler helpers
+        # to add them as link dependencies.
+        from mesonbuild.backend.ninjabackend import NinjaBackend
+
+        machine = mock.Mock(is_darwin=lambda: False)
+        backend = mock.Mock(environment=mock.Mock(machines=mock.Mock(host=machine, build=machine)))
+        with tempfile.TemporaryDirectory() as d:
+            lib = Path(d, 'libfoo.so')
+            lib.touch()
+            guess = NinjaBackend.guess_library_absolute_path.__wrapped__
+            self.assertEqual(guess(backend, None, 'foo', (d,), ('lib{}.so',)), lib)
+            self.assertIsNone(guess(backend, None, 'bar', (d,), ('lib{}.so',)))
+
     def test_machine_info_is_ohos(self):
         def machine(system: str, subsystem: str) -> mesonbuild.envconfig.MachineInfo:
             return mesonbuild.envconfig.MachineInfo(
