@@ -11,7 +11,7 @@ import tempfile
 import subprocess
 import textwrap
 import shutil
-from unittest import skipIf, SkipTest
+from unittest import mock, skipIf, SkipTest
 from pathlib import Path
 
 from .baseplatformtests import BasePlatformTests
@@ -27,6 +27,28 @@ class PlatformAgnosticTests(BasePlatformTests):
     '''
     Tests that does not need to run on all platforms during CI
     '''
+
+    def test_folded_output_clash(self):
+        '''
+        Outputs differing only in case or Unicode normalization are one file
+        on default APFS, HFS+ and NTFS. Warn on other filesystems, and fail
+        when the build directory itself folds such names.
+        '''
+        if self.backend is not Backend.ninja:
+            raise SkipTest('Ninja backend only')
+        from mesonbuild.backend.ninjabackend import NinjaBackend
+        testdir = os.path.join(self.unit_test_dir, '141 folded output clash')
+        with mock.patch.object(NinjaBackend, '_build_dir_folds', return_value=False):
+            out = self.init(testdir, inprocess=True)
+        self.assertIn('Build outputs differ only in case', out)
+        self.assertIn('"Config.h"', out)
+        self.assertIn('Build outputs differ only in normalization', out)
+        self.assertIn(ascii('cafe\u0301.h'), out)
+        self.new_builddir()
+        with mock.patch.object(NinjaBackend, '_build_dir_folds', return_value=True):
+            log = self.init(testdir, inprocess=True, allow_fail=True)
+        self.assertIn('This build directory is on such a filesystem', log)
+        self.assertFalse(os.path.exists(os.path.join(self.builddir, 'build.ninja')))
 
     def test_compiler_environment_alias_precedence(self):
         from types import SimpleNamespace

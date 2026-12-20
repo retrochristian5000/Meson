@@ -17,6 +17,7 @@ import os
 import pickle
 import re
 import subprocess
+import unicodedata
 import typing as T
 
 from . import backends
@@ -328,7 +329,7 @@ class NinjaBuildElement:
 
     rule: NinjaRule
 
-    def __init__(self, all_outputs: T.Dict[str, T.List[str]], outfilenames: ListifiedStr, rulename: str, infilenames: ListifiedStr, implicit_outs: T.Optional[T.List[str]] = None):
+    def __init__(self, all_outputs: T.Dict[str, T.Tuple[str, T.List[str]]], outfilenames: ListifiedStr, rulename: str, infilenames: ListifiedStr, implicit_outs: T.Optional[T.List[str]] = None):
         self.implicit_outfilenames = implicit_outs or []
         if isinstance(outfilenames, str):
             self.outfilenames = [outfilenames]
@@ -461,12 +462,12 @@ class NinjaBuildElement:
             if n in self.all_outputs:
                 self.output_errors = (
                     f'Multiple producers for Ninja target "{n}". Please rename your targets.\n'
-                    f'It is produced from {describe(self.all_outputs[n])} '
+                    f'It is produced from {describe(self.all_outputs[n][1])} '
                     f'and again from {describe(self.infilenames)}. '
                     'For generator() outputs from inputs with the same name in different '
                     'directories, pass preserve_path_from to process().')
                 continue
-            self.all_outputs[n] = list(self.infilenames)
+            self.all_outputs[n] = (self.rulename, list(self.infilenames))
 
 @dataclass
 class NinjaBuild:
@@ -587,7 +588,7 @@ class NinjaBackend(backends.Backend):
         self.fortran_deps: T.Dict[str, T.Dict[str, File]] = {}
         # Each Ninja output mapped to the inputs of the build statement that
         # produces it, so a clash can name both producers.
-        self.all_outputs: T.Dict[str, T.List[str]] = {}
+        self.all_outputs: T.Dict[str, T.Tuple[str, T.List[str]]] = {}
         self.all_pch: T.Dict[str, T.Set[str]] = defaultdict(set)
         self.all_structured_sources: T.Set[str] = set()
         # 1st level: target; 2nd: compiler or linker; 3rd: individual keys
@@ -790,6 +791,7 @@ class NinjaBackend(backends.Backend):
             self.generate_utils()
             mlog.log_timestamp("Utils generated")
             self.generate_ending()
+            self.check_folded_output_clashes()
 
             self.ninja.write(outfile)
             mlog.log_timestamp("build.ninja generated")
@@ -816,6 +818,60 @@ class NinjaBackend(backends.Backend):
         self.warn_depfile_unsafe_sources()
 
         return captured_compile_args_per_target
+
+    def _build_dir_folds(self, variant: str) -> bool:
+        """Whether the build directory's filesystem treats a name and its
+        case-folded or Unicode-normalized variant as the same file, as APFS
+        (normalization always; case on the default variant), HFS+ and NTFS do."""
+        names = {'case': ('MesonFoldProbe', 'mesonfoldprobe'),
+                 'normalization': ('meson-fold-probe-\u00e9', 'meson-fold-probe-e\u0301')}[variant]
+        probe_dir = os.path.join(self.environment.get_build_dir(), 'meson-private')
+        first = os.path.join(probe_dir, names[0])
+        try:
+            os.makedirs(probe_dir, exist_ok=True)
+            with open(first, 'w', encoding='utf-8'):
+                pass
+            return os.path.exists(os.path.join(probe_dir, names[1]))
+        except OSError:
+            return False
+        finally:
+            try:
+                os.unlink(first)
+            except OSError:
+                pass
+
+    def check_folded_output_clashes(self) -> None:
+        """Find outputs that are distinct to Ninja but one file on APFS, HFS+
+        or NTFS: names differing only in case or Unicode normalization. The
+        second producer would silently overwrite the first."""
+        groups: T.Dict[str, T.List[str]] = {}
+        for output, (rule, _) in self.all_outputs.items():
+            if rule == 'phony':
+                continue
+            key = unicodedata.normalize('NFD', output).casefold()
+            groups.setdefault(key, []).append(output)
+        clashes = [sorted(names) for names in groups.values() if len(names) > 1]
+        if not clashes:
+            return
+        folds: T.Dict[str, bool] = {}
+        for names in sorted(clashes):
+            variant = ('normalization'
+                       if len({unicodedata.normalize('NFD', n) for n in names}) == 1
+                       else 'case')
+            if variant not in folds:
+                folds[variant] = self._build_dir_folds(variant)
+            # Normalization variants look identical when printed; escape them.
+            shown = ascii if variant == 'normalization' else (lambda n: f'"{n}"')
+            producers = '; '.join(
+                f'{shown(n)} from ' + (', '.join(f'"{i}"' for i in self.all_outputs[n][1]) or 'no inputs')
+                for n in names)
+            text = (f'Build outputs differ only in {variant}, so case-insensitive or '
+                    f'normalization-insensitive filesystems (default APFS, HFS+, NTFS) '
+                    f'store them as one file and one silently overwrites the other: {producers}.')
+            if folds[variant]:
+                raise MesonException(text + ' This build directory is on such a filesystem. '
+                                     'Rename one of the outputs.')
+            mlog.warning(text + ' Rename one of the outputs to keep the project buildable there.')
 
     def warn_depfile_unsafe_sources(self) -> None:
         """Warn when Ninja will misread depfile paths and rebuild forever.
