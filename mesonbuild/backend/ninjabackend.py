@@ -109,6 +109,18 @@ rsp_threshold = mesonlib.get_rsp_threshold()
 # (ninja-build/ninja commit 81841b3). GCC and Clang emit them unescaped.
 DEPFILE_UNSAFE_BEFORE_NINJA_1_13 = frozenset('&\'"?')
 
+# Names Windows maps to devices regardless of extension or trailing spaces.
+WINDOWS_RESERVED_NAMES = frozenset(
+    ['CON', 'PRN', 'AUX', 'NUL', 'CONIN$', 'CONOUT$']
+    + [f'{p}{n}' for p in ('COM', 'LPT') for n in '123456789\u00b9\u00b2\u00b3'])
+# Characters Windows (NTFS, ReFS) and FAT/exFAT reject in a file name.
+WINDOWS_FORBIDDEN_CHARS = frozenset('<>:"\\|?*')
+
+
+def _build_machine_is_windows() -> bool:
+    """Whether outputs are created by Windows itself (native or Cygwin)."""
+    return mesonlib.is_windows() or mesonlib.is_cygwin()
+
 # ninja variables whose value should remain unquoted. The value of these ninja
 # variables (or variables we use them in) is interpreted directly by ninja
 # (e.g. the value of the depfile variable is a pathname that ninja will read
@@ -792,6 +804,7 @@ class NinjaBackend(backends.Backend):
             mlog.log_timestamp("Utils generated")
             self.generate_ending()
             self.check_folded_output_clashes()
+            self.check_unstorable_output_names()
 
             self.ninja.write(outfile)
             mlog.log_timestamp("build.ninja generated")
@@ -890,6 +903,89 @@ class NinjaBackend(backends.Backend):
                 raise MesonException(text + f' The build directory {probe_dir} is on such a filesystem. '
                                      'Rename one of the outputs.')
             mlog.warning(text + ' Rename one of the outputs to keep the project buildable there.')
+
+    def _create_probe(self, directory: str, name: str) -> T.Optional[str]:
+        """Try to create directory/name exclusively and remove it again.
+
+        Returns None if the filesystem can store the name (or it already
+        exists), else the system's reason. Never touches an existing file.
+        """
+        path = os.path.join(directory, name)
+        try:
+            with open(path, 'x', encoding='utf-8'):
+                pass
+        except FileExistsError:
+            return None
+        except (OSError, ValueError) as e:
+            return getattr(e, 'strerror', None) or str(e)
+        try:
+            os.unlink(path)
+        except OSError:
+            pass
+        return None
+
+    def check_unstorable_output_names(self) -> None:
+        """Reject output names the build directory's filesystem cannot store,
+        and warn about names that only some filesystems accept.
+
+        Windows (NTFS, ReFS) and FAT/exFAT reject < > : " \\ | ? * and control
+        characters, and Windows strips trailing dots and spaces and reserves
+        device names such as AUX or COM1, with any extension. ext4 and APFS
+        limit a name to 255 bytes; NTFS to 255 UTF-16 units. Such names used
+        to pass setup and fail mid-build, or only on another machine.
+        """
+        build_dir = self.environment.get_build_dir()
+        on_windows = _build_machine_is_windows()
+        errors: T.List[str] = []
+        warnings: T.Dict[str, T.List[str]] = {}
+        probed: T.Dict[T.Tuple[str, str], T.Optional[str]] = {}
+        for output, (rule, _) in self.all_outputs.items():
+            if rule == 'phony':
+                continue
+            components = output.replace('\\', '/').split('/')
+            for i, name in enumerate(components):
+                if name in {'', '.', '..'}:
+                    continue
+                reasons = []
+                stem = name.split('.', 1)[0].rstrip(' ').upper()
+                reserved = stem in WINDOWS_RESERVED_NAMES
+                if reserved:
+                    reasons.append('a reserved device name on Windows')
+                bad = sorted({c for c in name if c in WINDOWS_FORBIDDEN_CHARS or ord(c) < 32})
+                if bad:
+                    reasons.append('characters ' + ' '.join(repr(c) for c in bad)
+                                   + ' that Windows and FAT/exFAT reject')
+                if name[-1] in ' .':
+                    reasons.append('a trailing dot or space that Windows strips')
+                too_long = len(name.encode('utf-8', 'surrogateescape')) > 255 or len(name.encode('utf-16-le')) > 510
+                if too_long:
+                    reasons.append('more than 255 bytes or UTF-16 units')
+                needs_probe = (bad or too_long or not name.isascii() or name[-1] in ' .') and not reserved
+                if needs_probe:
+                    directory = os.path.join(build_dir, *components[:i])
+                    while not os.path.isdir(directory) and directory != build_dir:
+                        directory = os.path.dirname(directory)
+                    key = (directory, name)
+                    if key not in probed:
+                        probed[key] = self._create_probe(directory, name)
+                    if probed[key] is not None:
+                        errors.append(f'"{output}": the filesystem at {directory} cannot store '
+                                      f'the name {name!r} ({probed[key]})')
+                        break
+                if on_windows and (reserved or name[-1] in ' .'):
+                    errors.append(f'"{output}": {name!r} is ' + ' and '.join(reasons))
+                    break
+                if reasons:
+                    warnings.setdefault('; '.join(reasons), []).append(output)
+                    break
+        if errors:
+            raise MesonException('Build outputs cannot be created in this build directory:\n  '
+                                 + '\n  '.join(errors) + '\nRename the outputs.')
+        for reason, outputs in sorted(warnings.items()):
+            shown = ', '.join(f'"{o}"' for o in outputs[:5])
+            more = f' and {len(outputs) - 5} more' if len(outputs) > 5 else ''
+            mlog.warning(f'Build outputs with {reason} cannot be created on every filesystem: '
+                         f'{shown}{more}. Rename them to keep the project portable.')
 
     def warn_depfile_unsafe_sources(self) -> None:
         """Warn when Ninja will misread depfile paths and rebuild forever.

@@ -1,0 +1,1 @@
+option('names', type: 'array', value: ['aux.h', 'a:b.h', 'trail.', 'ok.h'])

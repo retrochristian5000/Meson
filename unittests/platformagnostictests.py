@@ -65,6 +65,52 @@ class PlatformAgnosticTests(BasePlatformTests):
         self.assertIn(os.path.join(self.builddir, 'sub') + ' is on such a filesystem', log)
         self.assertFalse(os.path.exists(os.path.join(self.builddir, 'build.ninja')))
 
+    def test_unstorable_output_names(self):
+        '''
+        Output names that Windows or FAT/exFAT reject, or that are longer
+        than filesystems allow, must be caught at setup, not mid-build.
+        '''
+        if self.backend is not Backend.ninja:
+            raise SkipTest('Ninja backend only')
+        from mesonbuild.backend.ninjabackend import NinjaBackend
+        from mesonbuild.backend import ninjabackend
+        testdir = os.path.join(self.unit_test_dir, '142 unstorable output names')
+        def on_windows(value):
+            return mock.patch.object(ninjabackend, '_build_machine_is_windows', return_value=value)
+
+        # A filesystem that accepts everything: warn, naming each output.
+        with on_windows(False), mock.patch.object(NinjaBackend, '_create_probe', return_value=None):
+            out = self.init(testdir, inprocess=True)
+        self.assertIn('a reserved device name on Windows', out)
+        self.assertIn('"aux.h"', out)
+        self.assertIn("characters ':' that Windows and FAT/exFAT reject", out)
+        self.assertIn('a trailing dot or space that Windows strips', out)
+        self.assertNotIn('"ok.h"', out)
+
+        # A filesystem that refuses the name: fail at setup with its reason.
+        self.new_builddir()
+        def refuse(_self, directory, name):
+            return None if name == 'ok.h' else 'Invalid argument'
+        with on_windows(False), mock.patch.object(NinjaBackend, '_create_probe', refuse):
+            log = self.init(testdir, inprocess=True, allow_fail=True)
+        self.assertIn("cannot store the name 'a:b.h' (Invalid argument)", log)
+        self.assertNotIn("cannot store the name 'aux.h'", log)  # never probed
+        self.assertFalse(os.path.exists(os.path.join(self.builddir, 'build.ninja')))
+
+        # On Windows a reserved name or trailing dot is an error outright.
+        self.new_builddir()
+        with on_windows(True), mock.patch.object(NinjaBackend, '_create_probe', return_value=None):
+            log = self.init(testdir, inprocess=True, allow_fail=True,
+                            extra_args=['-Dnames=aux.h,trail.,ok.h'])
+        self.assertIn("'aux.h' is a reserved device name on Windows", log)
+        self.assertIn("'trail.' is a trailing dot or space that Windows strips", log)
+
+        # A name longer than any mainstream filesystem allows, probed for real.
+        self.new_builddir()
+        log = self.init(testdir, inprocess=True, allow_fail=True,
+                        extra_args=['-Dnames=' + 'L' * 300 + '.h'])
+        self.assertIn('cannot store the name', log)
+
     def test_folded_output_probe_leaves_existing_files(self):
         '''The folding probe must never remove a file it did not create.'''
         from mesonbuild.backend.ninjabackend import NinjaBackend
