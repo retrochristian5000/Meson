@@ -104,6 +104,10 @@ def gcc_rsp_quote(s: str) -> str:
 # a conservative estimate of the command-line length limit
 rsp_threshold = mesonlib.get_rsp_threshold()
 
+# Characters that end a path in Ninja's depfile lexer before 1.13.0
+# (ninja-build/ninja commit 81841b3). GCC and Clang emit them unescaped.
+DEPFILE_UNSAFE_BEFORE_NINJA_1_13 = frozenset('&\'"?')
+
 # ninja variables whose value should remain unquoted. The value of these ninja
 # variables (or variables we use them in) is interpreted directly by ninja
 # (e.g. the value of the depfile variable is a pathname that ninja will read
@@ -576,6 +580,9 @@ class NinjaBackend(backends.Backend):
         self.rust_crates: T.Dict[str, RustCrate] = {}
         self.implicit_meson_outs: T.List[str] = []
         self._uses_dyndeps = False
+        # Sources whose names Ninja before 1.13 cannot read back from a
+        # GCC-style depfile; reported once after build.ninja is written.
+        self._depfile_unsafe_sources: T.List[str] = []
         self._generated_header_cache: T.Dict[str, T.List[FileOrString]] = {}
         # nvcc chokes on thin archives:
         #   nvlink fatal   : Could not open input file 'libfoo.a.p'
@@ -789,8 +796,27 @@ class NinjaBackend(backends.Backend):
             subprocess.call(self.ninja_command + ['-t', 'cleandead'], cwd=self.environment.build_dir)
         self.generate_compdb()
         self.generate_rust_project_json()
+        self.warn_depfile_unsafe_sources()
 
         return captured_compile_args_per_target
+
+    def warn_depfile_unsafe_sources(self) -> None:
+        """Warn when Ninja will misread depfile paths and rebuild forever.
+
+        Before Ninja 1.13 the depfile lexer ended a path at &, ', " or ?.
+        GCC and Clang write those characters unescaped, so Ninja records two
+        nonexistent inputs and the object (and everything linked from it) is
+        rebuilt on every run. MSVC-style /showIncludes parsing is unaffected.
+        """
+        unsafe = sorted(set(self._depfile_unsafe_sources))
+        if not unsafe or mesonlib.version_compare(self.ninja_version, '>=1.13.0'):
+            return
+        shown = ', '.join(unsafe[:5]) + (f' and {len(unsafe) - 5} more' if len(unsafe) > 5 else '')
+        mlog.warning(
+            f'Ninja {self.ninja_version} misreads depfile paths containing & \' " or ?, '
+            f'so these sources will be rebuilt on every build: {shown}. '
+            'Headers with such names have the same effect. Use Ninja 1.13.0 or newer, '
+            'or rename the files.')
 
     def generate_rust_project_json(self) -> None:
         """Generate a rust-analyzer compatible rust-project.json file."""
@@ -3362,6 +3388,9 @@ https://gcc.gnu.org/bugzilla/show_bug.cgi?id=47485'''))
             commands.extend(extra_args)
 
         element = NinjaBuildElement(self.all_outputs, rel_obj, compiler_name, rel_src)
+        if (compiler.get_depfile_format() != 'msvc'
+                and any(c in DEPFILE_UNSAFE_BEFORE_NINJA_1_13 for c in rel_src)):
+            self._depfile_unsafe_sources.append(rel_src)
         self.add_header_deps(target, element, header_deps)
         element.add_dep(compiler.get_profile_use_dependencies(commands, build_dir))
         for d in extra_deps:

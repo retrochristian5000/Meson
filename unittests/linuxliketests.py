@@ -4,6 +4,7 @@
 import stat
 import subprocess
 import re
+import shlex
 import tempfile
 import textwrap
 import os
@@ -94,6 +95,39 @@ class LinuxlikeTests(BasePlatformTests):
     Tests that should run on Linux, macOS, and *BSD
     '''
 
+
+    def test_ninja_depfile_unsafe_source_names(self):
+        '''
+        Ninja before 1.13 ends a depfile path at &, so an object compiled from
+        such a source is rebuilt on every run. Meson must say so for those
+        versions only, whatever Ninja the test machine has installed.
+        '''
+        if self.backend is not Backend.ninja:
+            raise SkipTest('Ninja backend only')
+        env = get_fake_env()
+        if detect_c_compiler(env, MachineChoice.HOST).get_depfile_format() == 'msvc':
+            raise SkipTest('MSVC-style dependencies are not read from depfiles')
+        real_ninja = shutil.which('ninja') or shutil.which('ninja-build')
+        if not real_ninja:
+            raise SkipTest('ninja not found')
+        testdir = os.path.join(self.unit_test_dir, '140 ninja depfile unsafe names')
+        message = 'misreads depfile paths'
+        with tempfile.TemporaryDirectory() as tmp:
+            for version, warns in (('1.12.1', True), ('1.13.0', False)):
+                fake = os.path.join(tmp, f'ninja-{version}')
+                with open(fake, 'w', encoding='utf-8') as f:
+                    f.write('#!/bin/sh\n'
+                            f'[ "$1" = --version ] && {{ echo {version}; exit 0; }}\n'
+                            f'exec {shlex.quote(real_ninja)} "$@"\n')
+                os.chmod(fake, 0o755)
+                self.new_builddir()
+                out = self.init(testdir, override_envvars={'NINJA': fake})
+                if warns:
+                    self.assertIn(message, out)
+                    self.assertIn('amp&er.c', out)
+                    self.assertNotIn('plain.c', out.split(message, 1)[1].splitlines()[0])
+                else:
+                    self.assertNotIn(message, out)
     def test_basic_soname(self):
         '''
         Test that the soname is set correctly for shared libraries. This can't
