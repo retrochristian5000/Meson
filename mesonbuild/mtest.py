@@ -1456,6 +1456,17 @@ class TestSubprocess:
 
         return self.stdo_task, self.stde_task
 
+    @staticmethod
+    def _signal_group(pgid: int, signum: int) -> bool:
+        try:
+            os.killpg(pgid, signum)
+        except PermissionError:
+            # macOS and the BSDs refuse to signal a group whose members have
+            # all exited but are not reaped yet. The waits and the direct
+            # kill that follow are bounded, unlike an escaping exception.
+            return False
+        return True
+
     async def _kill(self) -> T.Optional[str]:
         # Python does not provide multiplatform support for
         # killing a process and all its children so we need
@@ -1467,16 +1478,15 @@ class TestSubprocess:
             else:
                 # Send a termination signal to the process group that setsid()
                 # created - giving it a chance to perform any cleanup.
-                os.killpg(p.pid, signal.SIGTERM)
+                if self._signal_group(p.pid, signal.SIGTERM):
+                    # Make sure the termination signal actually kills the process
+                    # group, otherwise retry with a SIGKILL.
+                    with suppress(asyncio.TimeoutError):
+                        await asyncio.wait_for(p.wait(), timeout=0.5)
+                    if p.returncode is not None:
+                        return None
 
-                # Make sure the termination signal actually kills the process
-                # group, otherwise retry with a SIGKILL.
-                with suppress(asyncio.TimeoutError):
-                    await asyncio.wait_for(p.wait(), timeout=0.5)
-                if p.returncode is not None:
-                    return None
-
-                os.killpg(p.pid, signal.SIGKILL)
+                    self._signal_group(p.pid, signal.SIGKILL)
 
             with suppress(asyncio.TimeoutError):
                 await asyncio.wait_for(p.wait(), timeout=1)

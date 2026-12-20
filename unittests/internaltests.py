@@ -1808,6 +1808,49 @@ Thread model: posix'''), '21.9.0')
                     stderr=None, env={}, cwd=None))
         self.assertEqual(signal.getsignal(signal.SIGINT), previous)
 
+    @unittest.skipUnless(os.name == 'posix', 'requires POSIX signals')
+    def test_mtest_kill_survives_unsignallable_group(self) -> None:
+        # On macOS, killpg() fails with EPERM once every member of the group
+        # has exited but before the leader is reaped.
+        import asyncio
+        import signal
+        from mesonbuild import mtest
+
+        class Process:
+            pid = 4242
+
+            def __init__(self, waits_until_reaped: int) -> None:
+                self.returncode: T.Optional[int] = None
+                self.waits_until_reaped = waits_until_reaped
+
+            async def wait(self) -> int:
+                self.waits_until_reaped -= 1
+                if self.waits_until_reaped > 0:
+                    await asyncio.sleep(10)
+                self.returncode = 0
+                return 0
+
+            def kill(self) -> None:
+                raise AssertionError('the reaped leader must not be killed')
+
+        # SIGTERM refused outright, or SIGTERM ignored and SIGKILL refused.
+        for refused, waits, expected in ((signal.SIGTERM, 1, [signal.SIGTERM]),
+                                         (signal.SIGKILL, 2, [signal.SIGTERM, signal.SIGKILL])):
+            with self.subTest(signal=refused.name):
+                sent: T.List[int] = []
+
+                def killpg(pgid: int, signum: int) -> None:
+                    sent.append(signum)
+                    if signum == refused:
+                        raise PermissionError(1, 'Operation not permitted')
+
+                process = Process(waits)
+                test = mtest.TestSubprocess(T.cast('asyncio.subprocess.Process', process),
+                                            stdout=None, stderr=None)
+                with mock.patch.object(mtest.os, 'killpg', side_effect=killpg):
+                    self.assertIsNone(asyncio.run(test._kill()))
+                self.assertEqual(sent, expected)
+
     def test_mtest_retains_only_test_metadata(self) -> None:
         from mesonbuild import mtest
 
