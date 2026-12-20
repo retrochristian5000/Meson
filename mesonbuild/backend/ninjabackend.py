@@ -819,21 +819,26 @@ class NinjaBackend(backends.Backend):
 
         return captured_compile_args_per_target
 
-    def _build_dir_folds(self, variant: str) -> bool:
-        """Whether the build directory's filesystem treats a name and its
-        case-folded or Unicode-normalized variant as the same file, as APFS
-        (normalization always; case on the default variant), HFS+ and NTFS do."""
-        names = {'case': ('MesonFoldProbe', 'mesonfoldprobe'),
-                 'normalization': ('meson-fold-probe-\u00e9', 'meson-fold-probe-e\u0301')}[variant]
-        probe_dir = os.path.join(self.environment.get_build_dir(), 'meson-private')
+    def _dir_folds(self, probe_dir: str, variant: str) -> bool:
+        """Whether names in probe_dir are folded by case or Unicode
+        normalization, so that a name and its variant are one file.
+
+        APFS always folds normalization and folds case on its default
+        variant; HFS+ and NTFS fold too. Case sensitivity can also differ per
+        directory (NTFS setCaseSensitiveInfo, ext4 +F), so this is probed in
+        the directory that holds the clashing names, not once per build.
+        """
+        names = {'case': ('.MesonFoldProbe', '.mesonfoldprobe'),
+                 'normalization': ('.meson-fold-probe-\u00e9', '.meson-fold-probe-e\u0301')}[variant]
         first = os.path.join(probe_dir, names[0])
         try:
-            os.makedirs(probe_dir, exist_ok=True)
-            with open(first, 'w', encoding='utf-8'):
+            # Exclusive create: never touch a file that is already there.
+            with open(first, 'x', encoding='utf-8'):
                 pass
-            return os.path.exists(os.path.join(probe_dir, names[1]))
         except OSError:
             return False
+        try:
+            return os.path.exists(os.path.join(probe_dir, names[1]))
         finally:
             try:
                 os.unlink(first)
@@ -853,13 +858,26 @@ class NinjaBackend(backends.Backend):
         clashes = [sorted(names) for names in groups.values() if len(names) > 1]
         if not clashes:
             return
-        folds: T.Dict[str, bool] = {}
+        build_dir = self.environment.get_build_dir()
+        folds: T.Dict[T.Tuple[str, str], bool] = {}
         for names in sorted(clashes):
             variant = ('normalization'
                        if len({unicodedata.normalize('NFD', n) for n in names}) == 1
                        else 'case')
-            if variant not in folds:
-                folds[variant] = self._build_dir_folds(variant)
+            # Probe where the names first differ: the folding of that
+            # directory decides whether they are one file. A directory that
+            # does not exist yet inherits from its nearest existing ancestor.
+            parts = [n.replace('\\', '/').split('/') for n in names]
+            common: T.List[str] = []
+            for components in zip(*parts):
+                if len(set(components)) != 1:
+                    break
+                common.append(components[0])
+            probe_dir = os.path.join(build_dir, *common)
+            while not os.path.isdir(probe_dir) and probe_dir != build_dir:
+                probe_dir = os.path.dirname(probe_dir)
+            if (probe_dir, variant) not in folds:
+                folds[(probe_dir, variant)] = self._dir_folds(probe_dir, variant)
             # Normalization variants look identical when printed; escape them.
             shown = ascii if variant == 'normalization' else (lambda n: f'"{n}"')
             producers = '; '.join(
@@ -868,8 +886,8 @@ class NinjaBackend(backends.Backend):
             text = (f'Build outputs differ only in {variant}, so case-insensitive or '
                     f'normalization-insensitive filesystems (default APFS, HFS+, NTFS) '
                     f'store them as one file and one silently overwrites the other: {producers}.')
-            if folds[variant]:
-                raise MesonException(text + ' This build directory is on such a filesystem. '
+            if folds[(probe_dir, variant)]:
+                raise MesonException(text + f' The build directory {probe_dir} is on such a filesystem. '
                                      'Rename one of the outputs.')
             mlog.warning(text + ' Rename one of the outputs to keep the project buildable there.')
 

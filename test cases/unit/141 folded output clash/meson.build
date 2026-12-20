@@ -7,3 +7,4 @@ custom_target('upper', output: 'Config.h', command: w + ['upper'], build_by_defa
 custom_target('lower', output: 'config.h', command: w + ['lower'], build_by_default: true)
 custom_target('nfc', output: 'caf\u00e9.h', command: w + ['nfc'], build_by_default: true)
 custom_target('nfd', output: 'cafe\u0301.h', command: w + ['nfd'], build_by_default: true)
+subdir('sub')

@@ -32,23 +32,53 @@ class PlatformAgnosticTests(BasePlatformTests):
         '''
         Outputs differing only in case or Unicode normalization are one file
         on default APFS, HFS+ and NTFS. Warn on other filesystems, and fail
-        when the build directory itself folds such names.
+        when the directory holding the names folds them. Case sensitivity
+        can differ per directory, so each clash is probed where it lives.
         '''
         if self.backend is not Backend.ninja:
             raise SkipTest('Ninja backend only')
         from mesonbuild.backend.ninjabackend import NinjaBackend
         testdir = os.path.join(self.unit_test_dir, '141 folded output clash')
-        with mock.patch.object(NinjaBackend, '_build_dir_folds', return_value=False):
+        probed = []
+
+        def folds_in(directory):
+            def probe(_self, probe_dir, variant):
+                probed.append((os.path.relpath(probe_dir, self.builddir), variant))
+                return os.path.normpath(probe_dir) == os.path.normpath(os.path.join(self.builddir, directory))
+            return probe
+
+        with mock.patch.object(NinjaBackend, '_dir_folds', folds_in('nowhere')):
             out = self.init(testdir, inprocess=True)
         self.assertIn('Build outputs differ only in case', out)
         self.assertIn('"Config.h"', out)
+        self.assertIn('"sub/Gen.h"', out)
         self.assertIn('Build outputs differ only in normalization', out)
         self.assertIn(ascii('cafe\u0301.h'), out)
+        self.assertEqual(sorted(set(probed)),
+                         [('.', 'case'), ('.', 'normalization'), ('sub', 'case')])
+
+        # Only sub/ folds case: the root clashes warn, the sub/ clash fails.
         self.new_builddir()
-        with mock.patch.object(NinjaBackend, '_build_dir_folds', return_value=True):
+        with mock.patch.object(NinjaBackend, '_dir_folds', folds_in('sub')):
             log = self.init(testdir, inprocess=True, allow_fail=True)
-        self.assertIn('This build directory is on such a filesystem', log)
+        self.assertNotIn(self.builddir + ' is on such a filesystem', log)
+        self.assertIn(os.path.join(self.builddir, 'sub') + ' is on such a filesystem', log)
         self.assertFalse(os.path.exists(os.path.join(self.builddir, 'build.ninja')))
+
+    def test_folded_output_probe_leaves_existing_files(self):
+        '''The folding probe must never remove a file it did not create.'''
+        from mesonbuild.backend.ninjabackend import NinjaBackend
+        with tempfile.TemporaryDirectory() as d:
+            existing = os.path.join(d, '.MesonFoldProbe')
+            with open(existing, 'w', encoding='utf-8') as f:
+                f.write('keep')
+            backend = NinjaBackend.__new__(NinjaBackend)
+            self.assertFalse(backend._dir_folds(d, 'case'))
+            with open(existing, encoding='utf-8') as f:
+                self.assertEqual(f.read(), 'keep')
+            os.unlink(existing)
+            self.assertFalse(backend._dir_folds(d, 'case'))
+            self.assertEqual(os.listdir(d), [])
 
     def test_compiler_environment_alias_precedence(self):
         from types import SimpleNamespace
