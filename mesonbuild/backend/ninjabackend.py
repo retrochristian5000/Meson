@@ -126,6 +126,12 @@ def ninja_quote(text: str, is_build_line: bool = False) -> str:
 Please report this error with a test case to the Meson bug tracker.'''
         raise MesonException(errmsg)
 
+    if is_build_line and '|' in text:
+        # '|' separates implicit and order-only dependencies on a build line
+        # and Ninja has no escape for it; writing it would split the path.
+        raise MesonException(f'Ninja cannot represent "|" in a file name: {text}. '
+                             'Rename the file.')
+
     quote_re = NINJA_QUOTE_BUILD_PAT if is_build_line else NINJA_QUOTE_VAR_PAT
     if ' ' in text or '$' in text or (is_build_line and ':' in text):
         return quote_re.sub(r'$\g<0>', text)

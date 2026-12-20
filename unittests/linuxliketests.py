@@ -96,6 +96,25 @@ class LinuxlikeTests(BasePlatformTests):
     '''
 
 
+    def test_ninja_pipe_in_file_name(self):
+        '''
+        Ninja has no escape for "|" on a build line, where it separates
+        dependency lists. Meson must refuse at setup rather than write a
+        build.ninja whose build fails with an unrelated "missing" error.
+        The file is created here: Windows cannot check out such a name.
+        '''
+        if self.backend is not Backend.ninja:
+            raise SkipTest('Ninja backend only')
+        with tempfile.TemporaryDirectory() as srcdir:
+            with open(os.path.join(srcdir, 'p|q.c'), 'w', encoding='utf-8') as f:
+                f.write('int pq(void) { return 0; }\n')
+            with open(os.path.join(srcdir, 'meson.build'), 'w', encoding='utf-8') as f:
+                f.write("project('pipe', 'c')\nstatic_library('pipe', 'p|q.c')\n")
+            out = self.init(srcdir, allow_fail=True)
+            self.assertIn('Ninja cannot represent "|" in a file name', out)
+            self.assertIn('p|q.c', out)
+            self.assertFalse(os.path.exists(os.path.join(self.builddir, 'build.ninja')))
+
     def test_ninja_depfile_unsafe_source_names(self):
         '''
         Ninja before 1.13 ends a depfile path at &, so an object compiled from
