@@ -1,0 +1,11 @@
+{
+  "stdout": [
+    {
+      "line": "ERROR: Multiple producers for Ninja target \"libclash.a.p/x.c\". Please rename your targets."
+    },
+    {
+      "match": "re",
+      "line": "It is produced from \".*/a/x\\.in\" and again from \".*/b/x\\.in\"\\. .*pass preserve_path_from to process\\(\\)\\."
+    }
+  ]
+}

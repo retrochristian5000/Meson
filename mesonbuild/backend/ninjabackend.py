@@ -328,7 +328,7 @@ class NinjaBuildElement:
 
     rule: NinjaRule
 
-    def __init__(self, all_outputs: T.Set[str], outfilenames: ListifiedStr, rulename: str, infilenames: ListifiedStr, implicit_outs: T.Optional[T.List[str]] = None):
+    def __init__(self, all_outputs: T.Dict[str, T.List[str]], outfilenames: ListifiedStr, rulename: str, infilenames: ListifiedStr, implicit_outs: T.Optional[T.List[str]] = None):
         self.implicit_outfilenames = implicit_outs or []
         if isinstance(outfilenames, str):
             self.outfilenames = [outfilenames]
@@ -454,10 +454,19 @@ class NinjaBuildElement:
         outfile.write('\n')
 
     def check_outputs(self) -> None:
+        def describe(inputs: T.List[str]) -> str:
+            return ', '.join(f'"{i}"' for i in inputs) if inputs else 'no inputs'
+
         for n in self.outfilenames:
             if n in self.all_outputs:
-                self.output_errors = f'Multiple producers for Ninja target "{n}". Please rename your targets.'
-            self.all_outputs.add(n)
+                self.output_errors = (
+                    f'Multiple producers for Ninja target "{n}". Please rename your targets.\n'
+                    f'It is produced from {describe(self.all_outputs[n])} '
+                    f'and again from {describe(self.infilenames)}. '
+                    'For generator() outputs from inputs with the same name in different '
+                    'directories, pass preserve_path_from to process().')
+                continue
+            self.all_outputs[n] = list(self.infilenames)
 
 @dataclass
 class NinjaBuild:
@@ -576,7 +585,9 @@ class NinjaBackend(backends.Backend):
         self.ninja = NinjaBuild()
         self.ninja_filename = 'build.ninja'
         self.fortran_deps: T.Dict[str, T.Dict[str, File]] = {}
-        self.all_outputs: T.Set[str] = set()
+        # Each Ninja output mapped to the inputs of the build statement that
+        # produces it, so a clash can name both producers.
+        self.all_outputs: T.Dict[str, T.List[str]] = {}
         self.all_pch: T.Dict[str, T.Set[str]] = defaultdict(set)
         self.all_structured_sources: T.Set[str] = set()
         # 1st level: target; 2nd: compiler or linker; 3rd: individual keys
