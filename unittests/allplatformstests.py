@@ -4384,6 +4384,38 @@ class AllPlatformTests(BasePlatformTests):
         self.init(testdir, extra_args=['-Dcmake_prefix_path=' + os.path.join(testdir, 'prefix')])
 
     @skip_if_no_cmake
+    @skipIfNoPkgconfig
+    def test_auto_dependency_cache_rechecks_provider_precedence(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            src = Path(tmp)
+            prefix = src / 'prefix'
+            config = prefix / 'lib' / 'cmake' / 'MesonCacheProvider'
+            config.mkdir(parents=True)
+            (config / 'MesonCacheProviderConfig.cmake').write_text(
+                'add_library(MesonCacheProvider::MesonCacheProvider INTERFACE IMPORTED)\n'
+                'set(MesonCacheProvider_FOUND TRUE)\n', encoding='utf-8',
+            )
+            pkgdir = src / 'pc'
+            pkgdir.mkdir()
+            (pkgdir / 'MesonCacheProvider.pc').write_text(
+                'Name: MesonCacheProvider\nDescription: cache test\nVersion: 1.0\n'
+                'Cflags: -DMESON_CACHE_PROVIDER=1\n', encoding='utf-8',
+            )
+            (src / 'meson.build').write_text(
+                "project('provider-cache', 'c')\n"
+                "message('auto=' + dependency('MesonCacheProvider').type_name())\n"
+                "message('explicit=' + dependency('MesonCacheProvider', method: 'cmake').type_name())\n",
+                encoding='utf-8',
+            )
+            out = self.init(tmp, extra_args=[f'-Dcmake_prefix_path={prefix}', '-Dpkg_config_path='])
+            self.assertIn('Message: auto=cmake', out)
+            out = self.init(tmp, extra_args=['--reconfigure', f'-Dpkg_config_path={pkgdir}'])
+            self.assertIn('Message: auto=pkgconfig', out)
+            self.assertIn('Message: explicit=cmake', out)
+            out = self.init(tmp, extra_args=['--reconfigure', '-Dpkg_config_path='])
+            self.assertIn('Message: auto=cmake', out)
+
+    @skip_if_no_cmake
     def test_cmake_parser(self):
         testdir = os.path.join(self.unit_test_dir, '63 cmake parser')
         self.init(testdir, extra_args=['-Dcmake_prefix_path=' + os.path.join(testdir, 'prefix')])

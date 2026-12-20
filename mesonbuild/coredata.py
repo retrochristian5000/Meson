@@ -87,19 +87,24 @@ class DependencyCacheType(enum.Enum):
         return cls.OTHER
 
 
+# Auto lookups include both search paths; explicit methods keep their
+# existing provider-specific keys.
+DependencySubCacheKey = T.Union[T.Tuple[str, ...], T.Tuple[T.Tuple[str, ...], T.Tuple[str, ...]]]
+
+
 class DependencySubCache:
 
     def __init__(self, type_: DependencyCacheType):
         self.types = [type_]
-        self.__cache: T.Dict[T.Tuple[str, ...], 'dependencies.Dependency'] = {}
+        self.__cache: T.Dict[DependencySubCacheKey, 'dependencies.Dependency'] = {}
 
-    def __getitem__(self, key: T.Tuple[str, ...]) -> 'dependencies.Dependency':
+    def __getitem__(self, key: DependencySubCacheKey) -> 'dependencies.Dependency':
         return self.__cache[key]
 
-    def __setitem__(self, key: T.Tuple[str, ...], value: 'dependencies.Dependency') -> None:
+    def __setitem__(self, key: DependencySubCacheKey, value: 'dependencies.Dependency') -> None:
         self.__cache[key] = value
 
-    def __contains__(self, key: T.Tuple[str, ...]) -> bool:
+    def __contains__(self, key: DependencySubCacheKey) -> bool:
         return key in self.__cache
 
     def values(self) -> T.Iterable['dependencies.Dependency']:
@@ -120,12 +125,18 @@ class DependencyCache:
         self.__pkg_conf_key = options.OptionKey('pkg_config_path', machine=for_machine)
         self.__cmake_key = options.OptionKey('cmake_prefix_path', machine=for_machine)
 
-    def __calculate_subkey(self, type_: DependencyCacheType) -> T.Tuple[str, ...]:
+    def __calculate_subkey(self, identifier: 'TV_DepID', type_: DependencyCacheType) -> DependencySubCacheKey:
         data: T.Dict[DependencyCacheType, T.List[str]] = {
             DependencyCacheType.PKG_CONFIG: T.cast('T.List[str]', self.__builtins.get_value_for(self.__pkg_conf_key)),
             DependencyCacheType.CMAKE: T.cast('T.List[str]', self.__builtins.get_value_for(self.__cmake_key)),
             DependencyCacheType.OTHER: [],
         }
+        if dict(identifier).get('method', 'auto') == 'auto':
+            # The previously selected detector is not necessarily still the
+            # first successful one. A new pkg-config path may take precedence
+            # over a cached CMake dependency or framework, for example.
+            return (tuple(data[DependencyCacheType.PKG_CONFIG]),
+                    tuple(data[DependencyCacheType.CMAKE]))
         assert type_ in data, 'Someone forgot to update subkey calculations for a new type'
         return tuple(data[type_])
 
@@ -136,7 +147,7 @@ class DependencyCache:
         t = DependencyCacheType.from_type(dep)
         if key not in self.__cache:
             self.__cache[key] = DependencySubCache(t)
-        subkey = self.__calculate_subkey(t)
+        subkey = self.__calculate_subkey(key, t)
         self.__cache[key][subkey] = dep
 
     def get(self, key: 'TV_DepID') -> T.Optional['dependencies.Dependency']:
@@ -150,7 +161,7 @@ class DependencyCache:
             return None
 
         for t in val.types:
-            subkey = self.__calculate_subkey(t)
+            subkey = self.__calculate_subkey(key, t)
             try:
                 return val[subkey]
             except KeyError:
@@ -168,7 +179,7 @@ class DependencyCache:
         for k, v in self.__cache.items():
             vs: T.List[dependencies.Dependency] = []
             for t in v.types:
-                subkey = self.__calculate_subkey(t)
+                subkey = self.__calculate_subkey(k, t)
                 if subkey in v:
                     vs.append(v[subkey])
             yield k, vs
