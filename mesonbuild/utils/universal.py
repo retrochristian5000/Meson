@@ -26,6 +26,7 @@ import pickle
 import errno
 import json
 import dataclasses
+import unicodedata
 
 from mesonbuild import mlog
 from .core import MesonException, MesonBugException, HoldableObject, ExecutableSerialisation
@@ -78,6 +79,8 @@ __all__ = [
     'SecondLevelHolder',
     'SubProject',
     'File',
+    'misspelled_path',
+    'warn_if_misspelled',
     'FileMode',
     'GitException',
     'LibType',
@@ -449,6 +452,65 @@ dot_C_dot_H_warning = """You are using .C or .H files in your project. This is d
          Visual Studio compiler, as it treats .C files as C code, unless you add
          the /TP compiler flag, but this is unreliable.
          See https://github.com/mesonbuild/meson/pull/8747 for the discussions."""
+_DIR_ENTRIES: T.Dict[str, T.Tuple[int, T.FrozenSet[str]]] = {}
+
+
+def _dir_entries(directory: str) -> T.FrozenSet[str]:
+    """Entries of directory, cached until its modification time changes."""
+    try:
+        mtime = os.stat(directory).st_mtime_ns
+        cached = _DIR_ENTRIES.get(directory)
+        if cached is None or cached[0] != mtime:
+            cached = (mtime, frozenset(os.listdir(directory)))
+            _DIR_ENTRIES[directory] = cached
+        return cached[1]
+    except OSError:
+        return frozenset()
+
+
+def misspelled_path(base: str, relpath: str) -> T.Optional[str]:
+    """Return relpath as spelled on disk if it differs only in case or
+    Unicode normalization, else None.
+
+    A case-insensitive filesystem (default APFS, NTFS) or a normalization-
+    insensitive one (APFS, HFS+) finds 'Foo.c' when the file is 'foo.c', so
+    the reference works there and fails on Linux or case-sensitive APFS,
+    and tools that compare names exactly disagree about the file.
+    """
+    parts = [c for c in relpath.replace('\\', '/').split('/') if c not in {'', '.'}]
+    directory = base
+    actual: T.List[str] = []
+    mismatch = False
+    for component in parts:
+        if component == '..':
+            directory = os.path.dirname(directory)
+            actual.append(component)
+            continue
+        entries = _dir_entries(directory)
+        if component not in entries:
+            folded = unicodedata.normalize('NFD', component).casefold()
+            matches = [e for e in entries
+                       if unicodedata.normalize('NFD', e).casefold() == folded]
+            if len(matches) != 1:
+                return None
+            component_on_disk = matches[0]
+            mismatch = True
+        else:
+            component_on_disk = component
+        actual.append(component_on_disk)
+        directory = os.path.join(directory, component_on_disk)
+    return '/'.join(actual) if mismatch else None
+
+
+def warn_if_misspelled(base: str, relpath: str, what: str) -> None:
+    on_disk = misspelled_path(base, relpath)
+    if on_disk is not None:
+        mlog.warning(f'{what} "{relpath}" is spelled "{on_disk}" on disk. It is found only '
+                     'because this filesystem ignores case or Unicode normalization '
+                     '(default APFS, NTFS); it fails on Linux and case-sensitive APFS. '
+                     'Use the on-disk spelling.')
+
+
 class File(HoldableObject):
     def __init__(self, is_built: bool, subdir: str, fname: str):
         if fname.endswith(".C") or fname.endswith(".H"):
@@ -473,6 +535,7 @@ class File(HoldableObject):
     def from_source_file(source_root: str, subdir: str, fname: str) -> File:
         if not os.path.isfile(os.path.join(source_root, subdir, fname)):
             raise MesonException(f'File {fname} does not exist.')
+        warn_if_misspelled(source_root, os.path.join(subdir, fname), 'File')
         return File(False, subdir, fname)
 
     @staticmethod

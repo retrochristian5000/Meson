@@ -2640,6 +2640,8 @@ class Interpreter(InterpreterBase, HoldableObject):
             raise InvalidArguments(f'Tried to enter directory "{subdir}", which has already been visited.')
 
         self.create_build_subdir(subdir)
+        if os.path.isdir(os.path.join(self.environment.get_source_dir(), subdir)):
+            mesonlib.warn_if_misspelled(self.environment.get_source_dir(), subdir, 'subdir()')
 
         if self.relaxed(InterpreterRuleRelaxation.CARGO_SUBDIR) and \
            os.path.exists(os.path.join(self.environment.get_source_dir(), subdir, 'Cargo.toml')):
@@ -3072,6 +3074,8 @@ class Interpreter(InterpreterBase, HoldableObject):
             absdir_build = os.path.join(absbase_build, a)
             if not os.path.isdir(absdir_src) and not os.path.isdir(absdir_build):
                 raise InvalidArguments(f'Include dir {a} does not exist.')
+            if os.path.isdir(absdir_src) and not os.path.isabs(a):
+                mesonlib.warn_if_misspelled(absbase_src, a, 'Include dir')
         i = build.IncludeDirs(self.subdir, incdir_strings, is_system, self.current_build_project())
         return i
 

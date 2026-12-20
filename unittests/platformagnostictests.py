@@ -111,6 +111,50 @@ class PlatformAgnosticTests(BasePlatformTests):
                         extra_args=['-Dnames=' + 'L' * 300 + '.h'])
         self.assertIn('cannot store the name', log)
 
+    def test_misspelled_path(self):
+        '''
+        A reference that differs from the on-disk name only in case or
+        Unicode normalization is reported with the on-disk spelling.
+        '''
+        from mesonbuild.utils.universal import misspelled_path
+        with tempfile.TemporaryDirectory() as d:
+            os.makedirs(os.path.join(d, 'Src', 'sub'))
+            open(os.path.join(d, 'Src', 'sub', 'foo.c'), 'w', encoding='utf-8').close()
+            open(os.path.join(d, 'Src', 'caf\u00e9.c'), 'w', encoding='utf-8').close()
+            self.assertIsNone(misspelled_path(d, 'Src/sub/foo.c'))
+            self.assertEqual(misspelled_path(d, 'src/sub/foo.c'), 'Src/sub/foo.c')
+            self.assertEqual(misspelled_path(d, 'Src/SUB/Foo.C'), 'Src/sub/foo.c')
+            self.assertEqual(misspelled_path(d, 'Src/cafe\u0301.c'), 'Src/caf\u00e9.c')
+            self.assertIsNone(misspelled_path(d, 'Src/missing.c'))
+            self.assertIsNone(misspelled_path(d, './Src/sub/../sub/foo.c'))
+
+    def test_misspelled_references_on_folding_filesystem(self):
+        '''
+        On a case-insensitive filesystem (default APFS, NTFS) references
+        spelled differently from the disk resolve, but break on Linux. Meson
+        must say so. Runs only where the temporary directory folds case.
+        '''
+        with tempfile.TemporaryDirectory() as srcdir:
+            open(os.path.join(srcdir, 'FoldProbe'), 'w', encoding='utf-8').close()
+            if not os.path.exists(os.path.join(srcdir, 'foldprobe')):
+                raise SkipTest('filesystem is case-sensitive')
+            os.unlink(os.path.join(srcdir, 'FoldProbe'))
+            os.makedirs(os.path.join(srcdir, 'Lib'))
+            os.makedirs(os.path.join(srcdir, 'Inc'))
+            os.makedirs(os.path.join(srcdir, 'Sub'))
+            with open(os.path.join(srcdir, 'Lib', 'foo.c'), 'w', encoding='utf-8') as f:
+                f.write('int foo(void) { return 0; }\n')
+            with open(os.path.join(srcdir, 'Sub', 'meson.build'), 'w', encoding='utf-8') as f:
+                f.write('\n')
+            with open(os.path.join(srcdir, 'meson.build'), 'w', encoding='utf-8') as f:
+                f.write("project('misspelled', 'c')\n"
+                        "static_library('m', 'lib/Foo.c', include_directories: include_directories('inc'))\n"
+                        "subdir('sub')\n")
+            out = self.init(srcdir)
+        self.assertIn('File "lib/Foo.c" is spelled "Lib/foo.c" on disk', out)
+        self.assertIn('Include dir "inc" is spelled "Inc" on disk', out)
+        self.assertIn('subdir() "sub" is spelled "Sub" on disk', out)
+
     def test_folded_output_probe_leaves_existing_files(self):
         '''The folding probe must never remove a file it did not create.'''
         from mesonbuild.backend.ninjabackend import NinjaBackend
